@@ -340,6 +340,79 @@ func TestMenuServiceScreenRendersEnglishAndSelectsFirstItem(t *testing.T) {
 	}
 }
 
+func TestMenuServiceEffectiveEnvVarsScreen(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	// User-file layer: OLLAMA_NOPRUNE only exists in the fake user file.
+	if err := os.MkdirAll(filepath.Join(home, ".ollama"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".ollama", "env"), []byte("OLLAMA_NOPRUNE=1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Process-env layer: beats any file value for this key.
+	t.Setenv("OLLAMA_MAX_TRANSFER_STREAMS", "9")
+
+	menu := newModel(nil)
+	menu.showService = true
+
+	if view := menu.View(); !strings.Contains(view, "Effective env vars") {
+		t.Fatalf("service screen missing Effective env vars item\n%s", view)
+	}
+
+	menu.serviceCursor = 1
+	updated, _ := menu.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	menu = updated.(model)
+	if !menu.showEnvVars || len(menu.envLines) == 0 {
+		t.Fatal("expected effective env vars page to open")
+	}
+
+	// Full logical table (all rows, not just the visible viewport).
+	full := strings.Join(menu.envLines, "\n")
+	for _, want := range []string{
+		"OLLAMA_MAX_TRANSFER_STREAMS", "[process env]", // process layer wins
+		"OLLAMA_NOPRUNE", "[~/.ollama/env]", // user-file layer wins
+		"OLLAMA_KV_CACHE_TYPE", // smoke: known key visible
+		"<empty>", "[default]", // unset keys are marked, not hidden
+	} {
+		if !strings.Contains(full, want) {
+			t.Fatalf("effective env vars table missing %q\n%s", want, full)
+		}
+	}
+
+	// Viewport render: warning header plus scrollable content and help.
+	view := menu.View()
+	for _, want := range []string{
+		"Values for the CURRENT TUI process",
+		"The daemon may hold older values until it is restarted",
+		"PgUp/PgDn",
+	} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("effective env vars screen missing %q\n%s", want, view)
+		}
+	}
+
+	// Scrolling: the page survives navigation.
+	for i := 0; i < 20; i++ {
+		updated, _ = menu.Update(tea.KeyMsg{Type: tea.KeyDown})
+		menu = updated.(model)
+	}
+	if !menu.showEnvVars || menu.envScroll <= 0 {
+		t.Fatalf("expected scroll to advance, got %d", menu.envScroll)
+	}
+	if view := menu.View(); !strings.Contains(view, "PgUp/PgDn") {
+		t.Fatalf("scrolled screen lost help text\n%s", view)
+	}
+
+	// esc returns to the Service menu, not the main menu.
+	updated, _ = menu.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	menu = updated.(model)
+	if menu.showEnvVars || !menu.showService {
+		t.Fatal("expected back on the Service menu after esc")
+	}
+}
+
 func TestMenuServiceConfirmWritesReferenceEnvFile(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -374,16 +447,17 @@ func TestMenuServiceSubscreenNavigatesBack(t *testing.T) {
 	menu.showService = true
 	menu.serviceCursor = 0
 
-	// A single entry: down/up must not push the cursor out of range.
-	for _, key := range []tea.KeyMsg{
+	// Two entries: the cursor moves and clamps at the last item.
+	want := []int{1, 1, 0}
+	for i, key := range []tea.KeyMsg{
 		{Type: tea.KeyDown},
 		{Type: tea.KeyDown},
 		{Type: tea.KeyUp},
 	} {
 		updated, _ := menu.Update(key)
 		menu = updated.(model)
-		if menu.serviceCursor != 0 {
-			t.Fatalf("cursor on the only entry must stay 0, got %d", menu.serviceCursor)
+		if menu.serviceCursor != want[i] {
+			t.Fatalf("cursor after key %d must be %d, got %d", i+1, want[i], menu.serviceCursor)
 		}
 	}
 

@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"runtime"
 	"slices"
+	"sort"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -83,6 +84,10 @@ var serviceMenuItems = []serviceItem{
 		title:       "Recreate env vars (~/.ollama/env)",
 		description: "Writes full env reference to ~/.ollama/env (user priority over /etc). All lines commented out.",
 	},
+	{
+		title:       "Effective env vars",
+		description: "All global env vars with effective values and the winning source (~/.ollama/env > process env > /etc/ollama/env)",
+	},
 }
 
 var othersMenuItem = menuItem{
@@ -113,6 +118,10 @@ type model struct {
 	serviceCursor  int
 	showEnvConfirm bool
 	envMsg         string
+	showEnvVars    bool
+	envLines       []string
+	envScroll      int
+	height         int
 }
 
 func newModel(state *launch.LauncherState) model {
@@ -214,6 +223,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
+		m.height = msg.Height
 		return m, nil
 
 	case tea.KeyMsg:
@@ -332,6 +342,30 @@ func (m model) updateKB(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 // updateService handles keys on the Service sub-screen.
 func (m model) updateService(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	// Effective env vars page: read-only scrollable table. Handled before the
+	// generic esc/b shortcut so that esc returns to the Service menu,
+	// not all the way back to the main menu.
+	if m.showEnvVars {
+		switch msg.String() {
+		case "ctrl+c", "q":
+			m.quitting = true
+			return m, tea.Quit
+		case "esc", "b": // back to the Service menu
+			m.showEnvVars = false
+		case "up", "k":
+			if m.envScroll > 0 {
+				m.envScroll--
+			}
+		case "down", "j":
+			m.envScroll++
+		case "pgup":
+			m.envScroll -= m.envPageStep()
+		case "pgdn":
+			m.envScroll += m.envPageStep()
+		}
+		return m, nil
+	}
+
 	switch msg.String() {
 	case "ctrl+c", "q":
 		m.quitting = true
@@ -378,10 +412,54 @@ func (m model) updateService(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		switch m.serviceCursor {
 		case 0: // Recreate env vars
 			m.showEnvConfirm = true
+		case 1: // Effective env vars
+			m.showEnvVars = true
+			m.envLines = effectiveEnvVarLines()
+			m.envScroll = 0
 		}
 	}
 	return m, nil
 }
+
+// effectiveEnvVarLines builds one line per known global env var with its
+// effective value and the winning source layer under the canonical priority
+// ~/.ollama/env > process env > /etc/ollama/env.
+func effectiveEnvVarLines() []string {
+	vars := envconfig.AsMap()
+	keys := make([]string, 0, len(vars))
+	for k := range vars {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	lines := []string{
+		"Values for the CURRENT TUI process.",
+		"The daemon may hold older values until it is restarted.",
+		"",
+	}
+	for _, k := range keys {
+		val := fmt.Sprintf("%v", vars[k].Value)
+		if val == "" {
+			val = "<empty>"
+		}
+		src := envconfig.SourceOf(k)
+		if src == "" {
+			src = "default"
+		}
+		lines = append(lines, fmt.Sprintf("%s = %s  [%s]", k, val, src))
+	}
+	return lines
+}
+
+// envVisible is how many table rows fit on screen at once.
+func (m model) envVisible() int {
+	if m.height > 0 {
+		return max(6, m.height-8)
+	}
+	return 14
+}
+
+func (m model) envPageStep() int { return max(3, m.envVisible()-2) }
 
 func kbStatusText() string {
 	dir, err := knowledge.Dir()
@@ -475,6 +553,23 @@ func (m model) View() string {
 func (m model) renderServiceScreen() string {
 	var b strings.Builder
 	b.WriteString(sectionHeaderStyle.Render("Service") + "\n\n")
+
+	if m.showEnvVars {
+		lines := m.envLines
+		start, end := m.envScroll, len(lines)
+		if vis := m.envVisible(); start+vis < end {
+			end = start + vis
+		}
+		if start > end {
+			start = 0
+		}
+		for _, l := range lines[start:end] {
+			b.WriteString(menuItemStyle.Render(l) + "\n")
+		}
+		total := len(lines)
+		b.WriteString(selectorHelpStyle.Render(fmt.Sprintf("↑/↓ scroll • PgUp/PgDn page • esc back to Service (%d/%d)", start+1, total)))
+		return b.String()
+	}
 
 	if m.showEnvConfirm {
 		item := serviceMenuItems[0]

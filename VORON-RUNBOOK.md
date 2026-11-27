@@ -88,14 +88,19 @@ sudo cp /usr/local/bin/lama-<версия>.bak   /usr/local/bin/lama   && sudo c
 ## 6. Конфигурация: единый файл `/etc/ollama/env`
 
 **Одна точка правды для ВСЕХ переменных** (serve + TUI/lama): `/etc/ollama/env`.
-Формат `KEY=VALUE`, комментарии строкой с `#`. Приоритет: process-env >
-`~/.ollama/env` (user override) > `/etc/ollama/env`.
+Формат `KEY=VALUE`, комментарии строкой с `#`. Канонический приоритет
+(коммит d3e3b96a5): **`~/.ollama/env` > process env > `/etc/ollama/env`**
+(`envconfig.Var()`; источник победителя — `envconfig.SourceOf()`, виден в TUI).
 
 Как читается:
 - **serve** — через `EnvironmentFile=/etc/ollama/env` в юните;
 - **TUI/lama и всё вне systemd** — Go-fallback: `envconfig.Var()` при пустом
   process-env смотрит `/etc/ollama/env` + `~/.ollama/env` (кэш на процесс,
   тесты: `envconfig/config_file_test.go`).
+- **TUI: Service → Effective env vars** — таблица всех переменных с effective-
+  значениями и меткой победившего слоя (`[~/.ollama/env]`, `[process env]`,
+  `[/etc/ollama/env]`, `[default]`); служит для проверки, какой слой реально
+  действует. Значения — для текущего процесса TUI; демон держит свои до рестарта.
 
 **Исключение:** `LD_LIBRARY_PATH` остаётся в юните (`Environment=`) — его читает
 динамический линковщик ДО запуска Go кода, в файл переносить нельзя.

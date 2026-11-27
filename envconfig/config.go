@@ -488,6 +488,24 @@ func Var(key string) string {
 	return sysEnvFilesMap[key]
 }
 
+// SourceOf reports which layer supplies the effective value for key under the
+// canonical priority ~/.ollama/env > process env > /etc/ollama/env.
+// It returns "~/.ollama/env", "process env" or "/etc/ollama/env", or ""
+// when no layer sets a non-empty value (the built-in default applies).
+func SourceOf(key string) string {
+	envFilesOnce.Do(loadAllEnvFiles)
+	if v := strings.Trim(strings.TrimSpace(userEnvFileMap[key]), "\"'"); v != "" {
+		return "~/.ollama/env"
+	}
+	if v := strings.Trim(strings.TrimSpace(os.Getenv(key)), "\"'"); v != "" {
+		return "process env"
+	}
+	if sysEnvFilesMap[key] != "" {
+		return "/etc/ollama/env"
+	}
+	return ""
+}
+
 // serverConfigData holds the parsed fields from ~/.ollama/server.json.
 type serverConfigData struct {
 	DisableOllamaCloud bool `json:"disable_ollama_cloud,omitempty"`

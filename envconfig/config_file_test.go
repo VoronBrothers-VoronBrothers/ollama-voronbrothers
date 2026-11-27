@@ -70,6 +70,48 @@ func TestVarFileFallback(t *testing.T) {
 	}
 }
 
+// SourceOf reports the winning layer for a key with the same priority chain as Var.
+func TestSourceOfPriority(t *testing.T) {
+	tmp := t.TempDir()
+	sysDir := filepath.Join(tmp, "etc", "ollama")
+	userHome := t.TempDir()
+	for _, dir := range []string{sysDir, filepath.Join(userHome, ".ollama")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeEnvFile(t, filepath.Join(sysDir, "env"), map[string]string{
+		"VORON_SRC_ALL":  "sys",
+		"VORON_SRC_PROC": "sys",
+		"VORON_SRC_SYS":  "sys",
+	})
+	writeEnvFile(t, filepath.Join(userHome, ".ollama", "env"), map[string]string{
+		"VORON_SRC_ALL":  "user",
+		"VORON_SRC_USER": "user",
+	})
+
+	t.Setenv("HOME", userHome)
+	setEnvFileDirsForTest(sysDir)
+	defer resetCacheForTest()
+
+	os.Setenv("VORON_SRC_PROC", "proc")
+	defer os.Unsetenv("VORON_SRC_PROC")
+
+	tests := []struct{ key, want string }{
+		{"VORON_SRC_ALL", "~/.ollama/env"},   // user file beats process env and system file
+		{"VORON_SRC_USER", "~/.ollama/env"},  // only in the user file
+		{"VORON_SRC_PROC", "process env"},    // process env beats system file
+		{"VORON_SRC_SYS", "/etc/ollama/env"}, // only in the system file
+		{"VORON_SRC_NONE", ""},               // no layer sets it: built-in default applies
+	}
+	for _, tc := range tests {
+		if got := SourceOf(tc.key); got != tc.want {
+			t.Errorf("SourceOf(%q) = %q, want %q", tc.key, got, tc.want)
+		}
+	}
+}
+
 func writeEnvFile(t *testing.T, path string, kv map[string]string) {
 	t.Helper()
 	lines := "# comment line\n"
