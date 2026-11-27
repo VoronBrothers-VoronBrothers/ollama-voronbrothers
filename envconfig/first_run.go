@@ -9,7 +9,7 @@ import (
 const envFileTemplate = `# =====================================================================
 # Ollama — environment reference (recreated by TUI → Service)
 #
-# Priority: process env  >  ~/.ollama/env  >  /etc/ollama/env
+# Priority: ~/.ollama/env  >  process env  >  /etc/ollama/env
 # This file overrides the system file, so it ships fully commented out:
 # uncomment a line to activate it. Nothing here changes behaviour yet.
 #

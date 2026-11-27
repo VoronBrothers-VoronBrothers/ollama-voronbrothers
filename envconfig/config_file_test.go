@@ -14,12 +14,14 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
+	// Isolate HOME so the real ~/.ollama/env never leaks into tests.
+	os.Setenv("HOME", tmp)
 	defer os.RemoveAll(tmp)
 	setEnvFileDirsForTest(filepath.Join(tmp, "etc")) // empty dir: no system file
 	os.Exit(m.Run())
 }
 
-// Fallback chain: process-env > ~/.ollama/env > /etc/ollama/env.
+// Fallback chain: ~/.ollama/env > process env > /etc/ollama/env.
 func TestVarFileFallback(t *testing.T) {
 	tmp, err := os.MkdirTemp("", "envconfig-var-test")
 	if err != nil {
@@ -48,14 +50,17 @@ func TestVarFileFallback(t *testing.T) {
 	t.Setenv("HOME", userHome)
 	setEnvFileDirsForTest(sysDir)
 
-	if got := Var("VORON_TEST_FILE_ENV"); got != user {
-		t.Errorf(`user-file override: got %q, want %q`, got, user)
-	}
-
-	// Process env wins over both files.
+	// User file wins over both files AND the process env (canonical order).
 	os.Setenv("VORON_TEST_FILE_ENV", "from-process")
 	defer os.Unsetenv("VORON_TEST_FILE_ENV")
-	if got := Var("VORON_TEST_FILE_ENV"); got != "from-process" {
+	if got := Var("VORON_TEST_FILE_ENV"); got != user {
+		t.Errorf(`user-file priority: got %q, want %q`, got, user)
+	}
+
+	// Without a user-file entry the process env wins over the system file.
+	os.Setenv("VORON_TEST_SYS_ONLY", "from-process")
+	defer os.Unsetenv("VORON_TEST_SYS_ONLY")
+	if got := Var("VORON_TEST_SYS_ONLY"); got != "from-process" {
 		t.Errorf(`process-env priority: got %q, want "from-process"`, got)
 	}
 

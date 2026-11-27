@@ -136,14 +136,13 @@ sudo cp /usr/local/bin/lama-<версия>.bak   /usr/local/bin/lama   && sudo c
 2. **Каталог должен быть читаем пользователем `ollama`** (демон работает под этим юзером,
    а не под `voron`). Для путей внутри `/home/voron/...` — минимум: `chmod o+x` на каждое
    звено цепочки пути (execute-право, без раскрытия чтения списков).
-3. Записать значение в **`/etc/ollama/env`** (НЕ только в `~/.ollama/env`!):
-   ```bash
-   echo 'OLLAMA_WHERE_IS_MY_LLAMA_CPP=/abs/path/to/build' | sudo tee -a /etc/ollama/env
-   ```
-   ⚠️  **Почему не `~/.ollama/env`:** `ollama serve` стартует через systemd от `User=ollama`,
-   чей `$HOME=/home/ollama`. Go-fallback (`envconfig.Var()`) читает `/etc/ollama/env` +
-   свой (несуществующий) `~/.ollama/env`; домашний env-файл `voron` ему НЕ виден.
-   `~/.ollama/env` работает только для процессов, запущенных самим `voron` (TUI/lama вручную).
+3. Записать значение в **`~/.ollama/env`** (высший приоритет; `/etc/ollama/env`
+   тоже работает, но user file его переопределит). Юнит содержит
+   `Environment="HOME=/home/voron"`, поэтому демон читает домашний файл `voron`.
+   ⚠️  **Права:** демон стартует через systemd от `User=ollama`, поэтому каталог и
+   сам env-файл должны быть ему доступны: для путей внутри `/home/voron/...` —
+   минимум `chmod o+x` на каждое звено цепочки пути (execute-право, без раскрытия
+   чтения списков) + файл env читаем (`o+r`).
 4. `sudo systemctl restart ollama`
 5. Проверка: `ps aux | grep llama-server` → бинарник должен стартовать из нового каталога
    (прогнать любой чат, чтобы модель загрузилась, если не загружена).

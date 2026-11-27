@@ -406,10 +406,14 @@ func Values() map[string]string {
 	return vals
 }
 
-// envFileOnce caches the parsed env files for the process lifetime.
+// envFilesOnce caches the parsed env files for the process lifetime.
+// The user file (~/.ollama/env) is kept in a separate map because it has
+// HIGHER priority than the process environment (canonical order:
+// ~/.ollama/env > process env > /etc/ollama/env).
 var (
-	envFilesOnce sync.Once
-	envFilesMap  map[string]string
+	envFilesOnce   sync.Once
+	sysEnvFilesMap map[string]string // system files: /etc/ollama/env
+	userEnvFileMap map[string]string // user file:  ~/.ollama/env
 )
 
 // envFileDirs is the list of directories scanned for an `env` file (system-wide).
@@ -421,55 +425,67 @@ func setEnvFileDirsForTest(dirs ...string) {
 	resetCacheForTest()
 }
 
-// loadEnvFiles parses KEY=VALUE config files used as a fallback for
-// processes not started by systemd (TUI / lama). Priority: user file wins
-// over system file. Lines: blank and '#'-prefixed are ignored, no inline
-// comments. Values keep their quotes stripped like process env vars.
-func loadEnvFiles() map[string]string {
-	var paths []string
-	for _, d := range envFileDirs {
-		paths = append(paths, filepath.Join(d, "env"))
-	}
-	if home, err := os.UserHomeDir(); err == nil {
-		paths = append(paths, filepath.Join(home, ".ollama", "env"))
-	}
+// parseEnvFile parses a single KEY=VALUE config file. Lines: blank and
+// '#'-prefixed are ignored, no inline comments. Values keep their quotes
+// stripped like process env vars.
+func parseEnvFile(path string) map[string]string {
 	m := make(map[string]string)
-	for _, p := range paths {
-		data, err := os.ReadFile(p)
-		if err != nil {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return m
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		for _, line := range strings.Split(string(data), "\n") {
-			line = strings.TrimSpace(line)
-			if line == "" || strings.HasPrefix(line, "#") {
-				continue
-			}
-			k, v, ok := strings.Cut(line, "=")
-			if !ok {
-				continue
-			}
-			m[strings.TrimSpace(k)] = strings.Trim(strings.TrimSpace(v), "\"'")
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		m[strings.TrimSpace(k)] = strings.Trim(strings.TrimSpace(v), "\"'")
+	}
+	return m
+}
+
+func loadAllEnvFiles() {
+	sys := make(map[string]string)
+	for _, d := range envFileDirs {
+		for k, v := range parseEnvFile(filepath.Join(d, "env")) {
+			sys[k] = v
 		}
 	}
-	return m // later files (user) overwrite earlier ones (system)
+	user := map[string]string{}
+	if home, err := os.UserHomeDir(); err == nil {
+		user = parseEnvFile(filepath.Join(home, ".ollama", "env"))
+	}
+	sysEnvFilesMap = sys
+	userEnvFileMap = user
 }
 
 // resetCacheForTest clears the cached env files (tests only).
 func resetCacheForTest() {
 	envFilesOnce = sync.Once{}
-	envFilesMap = nil
+	sysEnvFilesMap = nil
+	userEnvFileMap = nil
 }
 
 // Var returns an environment variable stripped of leading and trailing quotes or spaces.
-// If the variable is not set in the process environment, it falls back to the
-// config files /etc/ollama/env and ~/.ollama/env so that TUI/lama processes
-// started outside systemd see the same settings as `ollama serve`.
+// Canonical priority (documented in README / VORON-RUNBOOK):
+//
+//	~/.ollama/env  >  process env (/etc/ollama/env via systemd)  >  /etc/ollama/env
+//
+// The user home file represents the most recent explicit choice and therefore
+// overrides even values injected into the process environment by systemd.
 func Var(key string) string {
+	envFilesOnce.Do(loadAllEnvFiles)
+	if v := strings.Trim(strings.TrimSpace(userEnvFileMap[key]), "\"'"); v != "" {
+		return v
+	}
 	if v := strings.Trim(strings.TrimSpace(os.Getenv(key)), "\"'"); v != "" {
 		return v
 	}
-	envFilesOnce.Do(func() { envFilesMap = loadEnvFiles() })
-	return envFilesMap[key]
+	return sysEnvFilesMap[key]
 }
 
 // serverConfigData holds the parsed fields from ~/.ollama/server.json.
