@@ -176,7 +176,7 @@ func llamaCppOverridePath() string {
 					// process env — avoids redundant log noise when they match.
 					procEnv := os.Getenv(key)
 					if v != "" && v != procEnv {
-						slog.Info("using OLLAMA_WHERE_IS_MY_LLAMA_CPP from ~/.ollama/env (overrides process env)",
+						slog.Debug("using OLLAMA_WHERE_IS_MY_LLAMA_CPP from ~/.ollama/env (overrides process env)",
 							"user", v, "process", procEnv)
 						return v
 					}
