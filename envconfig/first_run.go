@@ -122,6 +122,14 @@ const envFileTemplate = `# =====================================================
 # LLAMA_ARG_FIT=on
 # LLAMA_ARG_FIT_TARGET=1024
 
+# Prompt processing batch caps for llama-server: logical max tokens per
+# iteration (default 2048) and physical chunk size fed to each GPU kernel
+# (ubatch, default 512). Lowering ubatch shortens kernels, which guards
+# against the driver watchdog killing long prompts ("CUDA error: the launch
+# timed out and was terminated"). Cost: slightly lower prompt t/s.
+# LLAMA_ARG_BATCH=1024
+# LLAMA_ARG_UBATCH=256
+
 # ---------------------------------------------------------------------
 # DEBUG AND DIAGNOSTICS
 # ---------------------------------------------------------------------

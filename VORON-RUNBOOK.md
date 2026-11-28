@@ -107,7 +107,7 @@ sudo cp /usr/local/bin/lama-<версия>.bak   /usr/local/bin/lama   && sudo c
 В юните также только `PATH`. Все `.d/*.conf` drop-in'ы удалены 10.11.2026
 (бэкап: `env-migration-backup/dropins-20261110.tar`).
 
-Содержимое (по состоянию на 10.11.2026):
+Содержимое (по состоянию на 28.11.2026):
 | переменная | значение | назначение |
 |---|---|---|
 | OLLAMA_KEEP_ALIVE | 20m | выгрузка модели из VRAM |
@@ -119,6 +119,8 @@ sudo cp /usr/local/bin/lama-<версия>.bak   /usr/local/bin/lama   && sudo c
 | BEE_AGENT_MODEL | (обязательна, встроенного дефолта нет) | «мозг» под-агента `bee`/`delegate`; единая точка — `envconfig.BeeBrain()`, отдельно от LAMA_MODEL |
 | OLLAMA_AGENT_DISABLE_WEBSEARCH | 1 | web-инструменты агента выкл — поиск через скилл webq |
 | OLLAMA_WHERE_IS_MY_LLAMA_CPP | /usr/local/lib/ollama (default) | активная сборка llama.cpp (llama-server + ggml *.so); см. §8 |
+| LLAMA_ARG_BATCH / LLAMA_ARG_UBATCH | 1024 / 256 | лимиты батча prompt processing (дефолт 2048/512): короче ядра GPU → защита от watchdog-убийств длинных промптов, см. §9 |
+| OLLAMA_PROVIDERS_CONFIG
 
 После правки `/etc/ollama/env`: `sudo systemctl daemon-reload && sudo systemctl restart ollama`
 (TUI подхватит при следующем старте, self-restart). Для разового override без правки файла:
