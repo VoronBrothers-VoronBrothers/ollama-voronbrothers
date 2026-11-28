@@ -350,6 +350,8 @@ func AsMap() map[string]EnvVar {
 		"OLLAMA_IGPU_ENABLE":           {"OLLAMA_IGPU_ENABLE", String("OLLAMA_IGPU_ENABLE")(), "Enable integrated GPUs"},
 		"LLAMA_ARG_FIT":                {"LLAMA_ARG_FIT", String("LLAMA_ARG_FIT")(), "Enable llama.cpp automatic fit of unset memory options (default \"on\")"},
 		"LLAMA_ARG_FIT_TARGET":         {"LLAMA_ARG_FIT_TARGET", String("LLAMA_ARG_FIT_TARGET")(), "Target free VRAM margin per device for llama.cpp fit (MiB)"},
+		"LLAMA_ARG_BATCH":              {"LLAMA_ARG_BATCH", String("LLAMA_ARG_BATCH")(), "llama-server prompt batch cap: max logical tokens per iteration (default 2048)"},
+		"LLAMA_ARG_UBATCH":             {"LLAMA_ARG_UBATCH", String("LLAMA_ARG_UBATCH")(), "llama-server physical chunk size fed to each GPU kernel (ubatch, default 512); lowers kernel time vs watchdog timeouts"},
 		"OLLAMA_HOST":                  {"OLLAMA_HOST", Host(), "IP Address for the ollama server (default 127.0.0.1:11434)"},
 		"OLLAMA_BIND":                  {"OLLAMA_BIND", BindAddress(), "Server listen address (default: same as OLLAMA_HOST or 127.0.0.1:11434)"},
 		"OLLAMA_URL":                   {"OLLAMA_URL", ClientURL(), "Client connection target for TUI/CLI (default: same as OLLAMA_HOST)"},
@@ -371,6 +373,30 @@ func AsMap() map[string]EnvVar {
 		"OLLAMA_CREATE_REMOTE":         {"OLLAMA_CREATE_REMOTE", CreateRemote(), "Force model creation through the server API even when the server is local"},
 		"OLLAMA_EDITOR":                {"OLLAMA_EDITOR", Editor(), "Path to editor for interactive prompt editing (Ctrl+G)"},
 		"OLLAMA_REMOTES":               {"OLLAMA_REMOTES", Remotes(), "Allowed hosts for remote models (default \"ollama.com\")"},
+
+		// TUI / agent (lama launcher + bee sub-agents)
+		"LAMA_MODEL":                     {"LAMA_MODEL", LAMADefaultModel(), "Default model of the `lama` TUI launcher binary (required, no built-in default)"},
+		"BEE_AGENT_MODEL":                {"BEE_AGENT_MODEL", BeeBrain(), "Default brain model for bee sub-agents spawned by delegate (required, independent of LAMA_MODEL)"},
+		"OLLAMA_AGENT_DISABLE_WEBSEARCH": {"OLLAMA_AGENT_DISABLE_WEBSEARCH", String("OLLAMA_AGENT_DISABLE_WEBSEARCH")(), "Disable the agent's web_search / web_fetch tools"},
+		"OLLAMA_AGENT_DISABLE_SHELL":     {"OLLAMA_AGENT_DISABLE_SHELL", String("OLLAMA_AGENT_DISABLE_SHELL")(), "Disable the agent's shell tools (bash / powershell)"},
+		"OLLAMA_AGENT_DISABLE_DELEGATE":  {"OLLAMA_AGENT_DISABLE_DELEGATE", String("OLLAMA_AGENT_DISABLE_DELEGATE")(), "Disable the delegate tool (sub-agent spawn/pause/feed/stop)"},
+		"OLLAMA_BASH_PERSONAL":           {"OLLAMA_BASH_PERSONAL", String("OLLAMA_BASH_PERSONAL")(), "Personal bash profile (rc.sh sourcing + aliases); set off|no|0|false for plain bash"},
+		"OLLAMA_SKILLS":                  {"OLLAMA_SKILLS", String("OLLAMA_SKILLS")(), "Extra skills directory for the agent (default ~/.ollama/skills)"},
+
+		// External providers / prompts
+		"OLLAMA_HOME":                   {"OLLAMA_HOME", String("OLLAMA_HOME")(), "Base dir for ollama-owned config: providers.json, system prompt (default ~/.ollama)"},
+		"OLLAMA_PROVIDERS_CONFIG":       {"OLLAMA_PROVIDERS_CONFIG", String("OLLAMA_PROVIDERS_CONFIG")(), "Explicit path to providers.json (default $OLLAMA_HOME/providers.json)"},
+		"OLLAMA_EXTERNAL_SYSTEM_PROMPT": {"OLLAMA_EXTERNAL_SYSTEM_PROMPT", String("OLLAMA_EXTERNAL_SYSTEM_PROMPT")(), "File whose contents replace the built-in system prompt"},
+
+		// Cloud / desktop app
+		"OLLAMA_CLOUD_BASE_URL": {"OLLAMA_CLOUD_BASE_URL", String("OLLAMA_CLOUD_BASE_URL")(), "Cloud proxy base URL (default https://ollama.com:443)"},
+		"OLLAMA_CORS":           {"OLLAMA_CORS", Bool("OLLAMA_CORS")(), "Allow cross-origin requests from the desktop app UI"},
+		"OLLAMA_DOT_COM_URL":    {"OLLAMA_DOT_COM_URL", String("OLLAMA_DOT_COM_URL")(), "Override the ollama.com URL used by the desktop UI (default https://ollama.com)"},
+		"OLLAMA_APP_DB_PATH":    {"OLLAMA_APP_DB_PATH", String("OLLAMA_APP_DB_PATH")(), "Desktop app: path to its local SQLite database (~/.ollama/app.db)"},
+
+		// Misc server switches
+		"OLLAMA_AUTH":       {"OLLAMA_AUTH", UseAuth(), "Enable client-server authentication"},
+		"OLLAMA_EXPERIMENT": {"OLLAMA_EXPERIMENT", String("OLLAMA_EXPERIMENT")(), "Comma separated experimental feature switches"},
 
 		// Informational
 		"HTTP_PROXY":  {"HTTP_PROXY", String("HTTP_PROXY")(), "HTTP proxy"},
