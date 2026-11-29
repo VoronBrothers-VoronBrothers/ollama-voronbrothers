@@ -92,6 +92,13 @@ sudo cp /usr/local/bin/lama-<версия>.bak   /usr/local/bin/lama   && sudo c
 (коммит d3e3b96a5): **`~/.ollama/env` > process env > `/etc/ollama/env`**
 (`envconfig.Var()`; источник победителя — `envconfig.SourceOf()`, виден в TUI).
 
+**Где объявлены переменные (код):** единственный реестр — `envconfig/registry.go`
+(`VarSpec`: имя, секция, описание, образец, комментарий, значение, ОС-исключения).
+Из него генерируются: `AsMap()` (TUI/CLI), текст справочника
+(`EnvFileTemplate()` → `/etc/ollama/env` и `~/.ollama/env`) и порядок строк в
+TUI. Новую переменную добавлять ТОЛЬКО туда; отдельные списки не заводить —
+`envconfig/reference_template_test.go` падает при расхождении.
+
 Как читается:
 - **serve** — через `EnvironmentFile=/etc/ollama/env` в юните;
 - **TUI/lama и всё вне systemd** — Go-fallback: `envconfig.Var()` при пустом
@@ -120,6 +127,7 @@ sudo cp /usr/local/bin/lama-<версия>.bak   /usr/local/bin/lama   && sudo c
 | OLLAMA_AGENT_DISABLE_WEBSEARCH | 1 | web-инструменты агента выкл — поиск через скилл webq |
 | OLLAMA_WHERE_IS_MY_LLAMA_CPP | /usr/local/lib/ollama (default) | активная сборка llama.cpp (llama-server + ggml *.so); см. §8 |
 | LLAMA_ARG_BATCH / LLAMA_ARG_UBATCH | 1024 / 256 | лимиты батча prompt processing (дефолт 2048/512): короче ядра GPU → защита от watchdog-убийств длинных промптов, см. §9 |
+| GGML_CUDA_DISABLE_GRAPHS | 1 (только в `/etc/ollama/env`) | выключить CUDA graphs: обход Xid 8 / `CUDA error: the launch timed out` на sm_120, см. память `2026-11-29-cuda-launch-timeout-root-cause.md`. В `~/.ollama/env` — закомментирована |
 | OLLAMA_PROVIDERS_CONFIG
 
 После правки `/etc/ollama/env`: `sudo systemctl daemon-reload && sudo systemctl restart ollama`
