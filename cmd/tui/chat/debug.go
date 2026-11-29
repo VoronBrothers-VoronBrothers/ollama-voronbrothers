@@ -27,54 +27,105 @@ type chatPromptDebug struct {
 
 const maxPromptDebugToolResultRunes = 400
 
-// savedMessage — одно сообщение (user/agent) в файле /save со временем отправки.
+// savedMessage — один блок транскрипта в файле /save. У user/assistant есть
+// время отправки (sent_at, как раньше), у остальных блоков — время начала и
+// конца, если оно известно (thinking, tool и т.п.).
 type savedMessage struct {
-	Role    string `json:"role"`
-	SentAt  string `json:"sent_at,omitempty"` // время отправки сообщения
-	Content string `json:"content"`
+	Role       string         `json:"role"`
+	SentAt     string         `json:"sent_at,omitempty"`     // время отправки: user/assistant
+	StartedAt  string         `json:"started_at,omitempty"`  // прочие блоки: начало
+	FinishedAt string         `json:"finished_at,omitempty"` // прочие блоки: конец
+	Label      string         `json:"label,omitempty"`
+	Detail     string         `json:"detail,omitempty"`
+	Status     string         `json:"status,omitempty"`
+	ToolID     string         `json:"tool_id,omitempty"`
+	Args       map[string]any `json:"args,omitempty"`
+	Error      string         `json:"error,omitempty"`
+	Content    string         `json:"content,omitempty"`
+	Tools      []savedMessage `json:"tools,omitempty"` // вложенные вызовы tool_group
 }
 
 // saveDocument — верхний уровень файла /save: общая дата и время вверху,
-// затем все сообщения сессии со временем над каждым.
+// затем все блоки сессии (сообщения, обдумывание, инструменты) и полный
+// запрос модели — то, что раньше сохранял /save-clear.
 type saveDocument struct {
-	SavedAt      string         `json:"saved_at"`                // когда файл сохранён
-	SessionStart string         `json:"session_start,omitempty"` // первое сообщение сессии
-	Model        string         `json:"model,omitempty"`
-	MessageCount int            `json:"message_count"`
-	Messages     []savedMessage `json:"messages"`
+	SavedAt      string           `json:"saved_at"`                // когда файл сохранён
+	SessionStart string           `json:"session_start,omitempty"` // первое сообщение сессии
+	Model        string           `json:"model,omitempty"`
+	MessageCount int              `json:"message_count"`
+	Messages     []savedMessage   `json:"messages"`
+	Request      *api.ChatRequest `json:"request,omitempty"` // полный запрос модели (как /save-clear)
 }
 
 const savedTimeFormat = "2006-01-02 15:04:05"
 
-// saveDoc собирает документ для /save из записей чата:
-// только user/assistant, время — startedAt записи (fallback finishedAt).
+// saveDoc собирает документ для /save из записей чата: все блоки транскрипта
+// (user/assistant, thinking, tool, системные пометки) плюс полный запрос модели.
+// Время отправки у user/assistant — startedAt (fallback finishedAt), как раньше.
 func (m chatModel) saveDoc() saveDocument {
 	msgs := make([]savedMessage, 0, len(m.entries))
 	var sessionStart string
 	for _, e := range m.entries {
-		if e.role != "user" && e.role != "assistant" {
-			continue
+		msg := savedMessageFromEntry(e)
+		if sessionStart == "" && msg.SentAt != "" {
+			sessionStart = msg.SentAt
 		}
-		t := e.startedAt
-		if t.IsZero() {
-			t = e.finishedAt
-		}
-		sent := ""
-		if !t.IsZero() {
-			sent = t.Format(savedTimeFormat)
-			if sessionStart == "" {
-				sessionStart = sent
-			}
-		}
-		msgs = append(msgs, savedMessage{Role: e.role, SentAt: sent, Content: e.content})
+		msgs = append(msgs, msg)
 	}
+	req := m.previewChatRequest(m.previewRunOptions(), m.previewMessages())
 	return saveDocument{
 		SavedAt:      time.Now().Format(savedTimeFormat),
 		SessionStart: sessionStart,
 		Model:        m.opts.Model,
 		MessageCount: len(msgs),
 		Messages:     msgs,
+		Request:      &req,
 	}
+}
+
+// savedMessageFromEntry переносит один блок транскрипта в файл /save.
+// Время отправки (sent_at) ставится только для user/assistant — как раньше;
+// у остальных блоков время начала/конца есть лишь тогда, когда оно известно.
+func savedMessageFromEntry(e chatEntry) savedMessage {
+	msg := savedMessage{
+		Role:    e.role,
+		Label:   e.label,
+		Detail:  e.detail,
+		Status:  e.status,
+		ToolID:  e.toolID,
+		Args:    e.args,
+		Error:   e.err,
+		Content: e.content,
+		Tools:   savedMessagesFromEntries(e.tools),
+	}
+	if e.role == "user" || e.role == "assistant" {
+		t := e.startedAt
+		if t.IsZero() {
+			t = e.finishedAt
+		}
+		if !t.IsZero() {
+			msg.SentAt = t.Format(savedTimeFormat)
+		}
+		return msg
+	}
+	if !e.startedAt.IsZero() {
+		msg.StartedAt = e.startedAt.Format(savedTimeFormat)
+	}
+	if !e.finishedAt.IsZero() {
+		msg.FinishedAt = e.finishedAt.Format(savedTimeFormat)
+	}
+	return msg
+}
+
+func savedMessagesFromEntries(entries []chatEntry) []savedMessage {
+	if len(entries) == 0 {
+		return nil
+	}
+	out := make([]savedMessage, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, savedMessageFromEntry(e))
+	}
+	return out
 }
 
 func (m *chatModel) handleSaveCommand(args string) (tea.Model, tea.Cmd) {

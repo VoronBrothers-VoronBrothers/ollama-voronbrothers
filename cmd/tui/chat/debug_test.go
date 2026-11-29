@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/ollama/ollama/api"
 )
 
 func TestSaveDocHasSendTimes(t *testing.T) {
@@ -16,7 +19,8 @@ func TestSaveDocHasSendTimes(t *testing.T) {
 		opts: Options{Model: "test-model"},
 		entries: []chatEntry{
 			{role: "user", content: "hello", startedAt: t0},
-			{role: "tool", toolID: "x1", content: "should be skipped", startedAt: t0},
+			{role: "thinking", content: "pondering", status: "done", startedAt: t0},
+			{role: "tool", toolID: "x1", label: "read_file", content: "tree", status: "done", startedAt: t0, finishedAt: t1},
 			// no startedAt → falls back to finishedAt
 			{role: "assistant", content: "hi there", finishedAt: t1},
 		},
@@ -32,16 +36,77 @@ func TestSaveDocHasSendTimes(t *testing.T) {
 	if doc.SessionStart != t0.Format(savedTimeFormat) {
 		t.Fatalf("session_start = %q, want %q", doc.SessionStart, t0.Format(savedTimeFormat))
 	}
-	if doc.MessageCount != 2 || len(doc.Messages) != 2 {
-		t.Fatalf("message count = %d (%d entries), want 2", doc.MessageCount, len(doc.Messages))
+	if doc.MessageCount != 4 || len(doc.Messages) != 4 {
+		t.Fatalf("message count = %d (%d entries), want 4 (все блоки)", doc.MessageCount, len(doc.Messages))
 	}
 	u := doc.Messages[0]
 	if u.Role != "user" || u.Content != "hello" || u.SentAt != t0.Format(savedTimeFormat) {
 		t.Fatalf("first message = %+v, want user/hello/%s", u, t0.Format(savedTimeFormat))
 	}
-	a := doc.Messages[1]
+	th := doc.Messages[1]
+	if th.Role != "thinking" || th.Content != "pondering" || th.SentAt != "" {
+		t.Fatalf("thinking block = %+v, want no sent_at", th)
+	}
+	tool := doc.Messages[2]
+	if tool.Role != "tool" || tool.Label != "read_file" || tool.SentAt != "" {
+		t.Fatalf("tool block = %+v, want label read_file and no sent_at", tool)
+	}
+	if tool.StartedAt != t0.Format(savedTimeFormat) || tool.FinishedAt != t1.Format(savedTimeFormat) {
+		t.Fatalf("tool times = %q/%q, want %q/%q", tool.StartedAt, tool.FinishedAt, t0.Format(savedTimeFormat), t1.Format(savedTimeFormat))
+	}
+	a := doc.Messages[3]
 	if a.Role != "assistant" || a.Content != "hi there" || a.SentAt != t1.Format(savedTimeFormat) {
 		t.Fatalf("second message = %+v, want assistant/hi there/%s (finishedAt fallback)", a, t1.Format(savedTimeFormat))
+	}
+}
+
+// TestSaveDocIncludesRawRequest — /save теперь пишет и полный запрос модели
+// (как /save-clear), чтобы файл был самодостаточным.
+func TestSaveDocIncludesRawRequest(t *testing.T) {
+	m := chatModel{
+		opts:     Options{Model: "llama3.2", SystemPrompt: "You are Ollama."},
+		messages: []api.Message{{Role: "user", Content: "hello"}},
+		entries:  []chatEntry{{role: "user", content: "hello"}},
+	}
+	doc := m.saveDoc()
+	if doc.Request == nil {
+		t.Fatal("request block is missing")
+	}
+	if doc.Request.Model != "llama3.2" {
+		t.Fatalf("request model = %q, want llama3.2", doc.Request.Model)
+	}
+	if len(doc.Request.Messages) != 2 || doc.Request.Messages[0].Role != "system" {
+		t.Fatalf("request messages = %+v, want system+user", doc.Request.Messages)
+	}
+	data, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"request"`) {
+		t.Fatalf("marshalled document has no request block:\n%s", data)
+	}
+}
+
+// TestSaveDocNestedToolGroup — свёрнутая группа инструментов сохраняется с детьми.
+func TestSaveDocNestedToolGroup(t *testing.T) {
+	m := chatModel{
+		opts: Options{Model: "m"},
+		entries: []chatEntry{{
+			role:   "tool_group",
+			label:  "2 tools",
+			status: "done",
+			tools: []chatEntry{
+				{role: "tool", label: "ls", content: "a", status: "done"},
+				{role: "tool", label: "cat", content: "b", status: "done"},
+			},
+		}},
+	}
+	doc := m.saveDoc()
+	if len(doc.Messages) != 1 || doc.Messages[0].Role != "tool_group" {
+		t.Fatalf("messages = %+v, want one tool_group", doc.Messages)
+	}
+	if len(doc.Messages[0].Tools) != 2 || doc.Messages[0].Tools[1].Label != "cat" {
+		t.Fatalf("group tools = %+v, want 2 nested tools", doc.Messages[0].Tools)
 	}
 }
 
