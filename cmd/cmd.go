@@ -3085,6 +3085,7 @@ runCmd := &cobra.Command{
 				envVars["OLLAMA_IGPU_ENABLE"],
 				envVars["LLAMA_ARG_FIT"],
 				envVars["LLAMA_ARG_FIT_TARGET"],
+				envVars["GGML_CUDA_DISABLE_GRAPHS"],
 				envVars["OLLAMA_LOAD_TIMEOUT"],
 			})
 		default:

@@ -1,0 +1,411 @@
+package envconfig
+
+import (
+	"fmt"
+	"runtime"
+	"strings"
+)
+
+// The registry in this file is THE single place where global environment
+// variables of this fork are declared. Everything else derives from it:
+//
+//   - AsMap()          — values + descriptions for TUI "Effective env vars",
+//                        CLI help and warnings (map form, for lookups by name);
+//   - Specs()          — ordered metadata (sections, samples, comments) for the
+//                        TUI table order and for the env-file reference;
+//   - envFileTemplate — the reference text written to /etc/ollama/env or
+//                        ~/.ollama/env (TUI → Service → Recreate env vars).
+//
+// To add a variable: add one VarSpec entry here. Do not keep separate lists —
+// the tests in reference_template_test.go fail when the template drifts behind.
+
+// section describes one group of variables in the env-file reference.
+type section struct {
+	title   string
+	caption string // optional hint line under the section title
+}
+
+// sectionOrder is the display order of sections in the generated env file.
+var sectionOrder = []section{
+	{"SERVER", "where ollama serve listens"},
+	{"CLIENT", "where TUI/CLI connect to"},
+	{"MODELS AND STORAGE", ""},
+	{"GPU / VRAM", ""},
+	{"DEBUG AND DIAGNOSTICS", ""},
+	{"CLOUD", ""},
+	{"EXTERNAL PROVIDERS (providers.json)", ""},
+	{"TUI / AGENT (lama)", ""},
+	{"SCHEDULING", ""},
+	{"NETWORK / PROXY", ""},
+}
+
+// VarSpec is the canonical metadata of one global environment variable.
+type VarSpec struct {
+	Name        string   // OLLAMA_… variable name
+	Section     string   // one of sectionOrder titles
+	Description string   // short one-liner for TUI/CLI (English, as elsewhere in the code)
+	Sample      string   // sample value in the commented-out env file line
+	Comment     []string // documentation lines printed above the sample line
+	Value       func() any
+	SkipOS      []string // GOOS values where the variable does not apply
+}
+
+// spec builds a VarSpec; comment is split on newlines.
+func spec(name, section, description, sample, comment string, value func() any, skipOS ...string) VarSpec {
+	var lines []string
+	for _, l := range strings.Split(comment, "\n") {
+		if strings.TrimSpace(l) != "" {
+			lines = append(lines, l)
+		}
+	}
+	return VarSpec{
+		Name:        name,
+		Section:     section,
+		Description: description,
+		Sample:      sample,
+		Comment:     lines,
+		Value:       value,
+		SkipOS:      skipOS,
+	}
+}
+
+func strVar(name string) func() any { return func() any { return String(name)() } }
+func boolVar(name string) func() any {
+	return func() any { return Bool(name)() }
+}
+
+// specRegistry is the ordered declaration of every global variable.
+var specRegistry = []VarSpec{
+	// --- SERVER ---------------------------------------------------------
+	spec("OLLAMA_BIND", "SERVER",
+		"Server listen address (default: same as OLLAMA_HOST or 127.0.0.1:11434)", "0.0.0.0:11434",
+		"Listen address. 0.0.0.0 = reachable from the LAN, 127.0.0.1 = local only.",
+		func() any { return BindAddress() }),
+	spec("OLLAMA_HOST", "SERVER",
+		"IP Address for the ollama server (default 127.0.0.1:11434)", "127.0.0.1:11434",
+		"Classic upstream variable (still honoured when OLLAMA_BIND is unset).",
+		func() any { return Host() }),
+
+	// --- CLIENT ---------------------------------------------------------
+	spec("OLLAMA_URL", "CLIENT",
+		"Client connection target for TUI/CLI (default: same as OLLAMA_HOST)", "127.0.0.1:11434",
+		"Client target. Default: same as OLLAMA_BIND/OLLAMA_HOST.",
+		func() any { return ClientURL() }),
+	spec("OLLAMA_ORIGINS", "CLIENT",
+		"A comma separated list of allowed origins", "http://localhost:3000",
+		"Allowed CORS origins for the web UI (comma separated).",
+		func() any { return AllowedOrigins() }),
+	spec("OLLAMA_CORS", "CLIENT",
+		"Allow cross-origin requests from the desktop app UI", "1",
+		"Desktop app: allow cross-origin requests from the bundled UI.",
+		boolVar("OLLAMA_CORS")),
+	spec("OLLAMA_DOT_COM_URL", "CLIENT",
+		"Override the ollama.com URL used by the desktop UI (default https://ollama.com)", "https://ollama.com",
+		"Desktop app: override the ollama.com URL used by the UI.",
+		strVar("OLLAMA_DOT_COM_URL")),
+	spec("OLLAMA_APP_DB_PATH", "CLIENT",
+		"Desktop app: path to its local SQLite database (~/.ollama/app.db)", "/home/user/.ollama/app.db",
+		"Desktop app: path to its local SQLite database.",
+		strVar("OLLAMA_APP_DB_PATH")),
+
+	// --- MODELS AND STORAGE ---------------------------------------------
+	spec("OLLAMA_MODELS", "MODELS AND STORAGE",
+		"The path to the models directory", "/usr/share/ollama/.ollama/models",
+		"Models directory. Default: ~/.ollama/models",
+		func() any { return Models() }),
+	spec("OLLAMA_KEEP_ALIVE", "MODELS AND STORAGE",
+		"The duration that models stay loaded in memory (default \"5m\")", "20m",
+		"How long a model stays in VRAM after the last request. Default: 5m",
+		func() any { return KeepAlive() }),
+	spec("OLLAMA_MAX_LOADED_MODELS", "MODELS AND STORAGE",
+		"Maximum number of loaded models per GPU", "2",
+		"How many models may stay loaded at once. 0 = auto.",
+		func() any { return MaxRunners() }),
+	spec("OLLAMA_NUM_PARALLEL", "MODELS AND STORAGE",
+		"Maximum number of parallel requests (0 selects the backend default)", "1",
+		"Parallel requests per loaded model. Default: 1",
+		func() any { return NumParallel() }),
+	spec("OLLAMA_MAX_QUEUE", "MODELS AND STORAGE",
+		"Maximum number of queued requests", "512",
+		"Maximum queued requests. Default: 512",
+		func() any { return MaxQueue() }),
+	spec("OLLAMA_CONTEXT_LENGTH", "MODELS AND STORAGE",
+		"Context length to use unless otherwise specified (default: 4k/32k/256k based on VRAM)", "32768",
+		"Default context length when the model does not define one.\n0 = pick 4k / 32k / 256k based on free VRAM.",
+		func() any { return ContextLength() }),
+	spec("OLLAMA_LOAD_TIMEOUT", "MODELS AND STORAGE",
+		"How long to allow model loads to stall before giving up (default \"5m\")", "5m",
+		"How long a model load may stall before giving up. Default: 5m",
+		func() any { return LoadTimeout() }),
+	spec("OLLAMA_NOPRUNE", "MODELS AND STORAGE",
+		"Do not prune model blobs on startup", "1",
+		"Do not delete old blobs on startup.",
+		func() any { return NoPrune() }),
+	spec("OLLAMA_MAX_TRANSFER_STREAMS", "MODELS AND STORAGE",
+		"Maximum parallel transfer streams for safetensors model pulls/pushes (default 4)", "4",
+		"Parallel streams for safetensors pull/push. Default: 4",
+		func() any { return MaxTransferStreams() }),
+	spec("OLLAMA_REMOTES", "MODELS AND STORAGE",
+		"Allowed hosts for remote models (default \"ollama.com\")", "ollama.com,huggingface.co",
+		"Allowed hosts for remote model pulls. Default: ollama.com",
+		func() any { return Remotes() }),
+
+	// --- GPU / VRAM ------------------------------------------------------
+	spec("OLLAMA_FLASH_ATTENTION", "GPU / VRAM",
+		"Enabled flash attention", "1",
+		"Flash Attention: faster, uses more VRAM. On by default on supported GPUs.",
+		func() any { return FlashAttention(false) }),
+	spec("OLLAMA_KV_CACHE_TYPE", "GPU / VRAM",
+		"Quantization type for the K/V cache (default: f16)", "q4_1",
+		"K/V cache quantization: f16 (full), q8_0, q4_0 (less VRAM),\nf8_e4m3 (fp8, native on Blackwell; kernel may be slower).",
+		func() any { return KvCacheType() }),
+	spec("OLLAMA_GPU_OVERHEAD", "GPU / VRAM",
+		"Reserve a portion of VRAM per GPU (bytes)", "0",
+		"Reserve VRAM per GPU, in bytes.",
+		func() any { return GpuOverhead() }),
+	spec("OLLAMA_IGPU_ENABLE", "GPU / VRAM",
+		"Enable integrated GPUs", "0",
+		"Allow integrated GPUs to be used.",
+		strVar("OLLAMA_IGPU_ENABLE")),
+	spec("OLLAMA_VULKAN", "GPU / VRAM",
+		"Enable Vulkan support", "1",
+		"Enable the Vulkan backend.",
+		func() any { return EnableVulkan(true) }, "darwin"),
+	spec("OLLAMA_LLM_LIBRARY", "GPU / VRAM",
+		"Set LLM library to bypass autodetection", "",
+		"Force a specific llama.cpp build instead of autodetection.",
+		func() any { return LLMLibrary() }),
+	spec("OLLAMA_WHERE_IS_MY_LLAMA_CPP", "GPU / VRAM",
+		"Active llama.cpp build directory (default /usr/local/lib/ollama)", "/usr/local/lib/ollama",
+		"Active llama.cpp build directory (llama-server + ggml backends). Point this at\na new build to switch engines quickly without rebuilding ollama.\nDefault: /usr/local/lib/ollama",
+		func() any { return LlamaCPPPath() }),
+	spec("CUDA_VISIBLE_DEVICES", "GPU / VRAM",
+		"Set which NVIDIA devices are visible", "0",
+		"Restrict visible GPUs (CUDA / ROCm / Vulkan / AMD ordinal).",
+		func() any { return CudaVisibleDevices() }, "darwin"),
+	spec("HIP_VISIBLE_DEVICES", "GPU / VRAM",
+		"Set which AMD devices are visible by numeric ID", "0", "",
+		func() any { return HipVisibleDevices() }, "darwin"),
+	spec("ROCR_VISIBLE_DEVICES", "GPU / VRAM",
+		"Set which AMD devices are visible by UUID or numeric ID", "0", "",
+		func() any { return RocrVisibleDevices() }, "darwin"),
+	spec("GGML_VK_VISIBLE_DEVICES", "GPU / VRAM",
+		"Set which Vulkan devices are visible by numeric ID", "0", "",
+		func() any { return VkVisibleDevices() }, "darwin"),
+	spec("GPU_DEVICE_ORDINAL", "GPU / VRAM",
+		"Set which AMD devices are visible by numeric ID", "0", "",
+		func() any { return GpuDeviceOrdinal() }, "darwin"),
+	spec("HSA_OVERRIDE_GFX_VERSION", "GPU / VRAM",
+		"Override the gfx used for all detected AMD GPUs", "10.3.0",
+		"Pretend an unsupported AMD GPU is a known one (e.g. gfx1030).",
+		func() any { return HsaOverrideGfxVersion() }, "darwin"),
+	spec("LLAMA_ARG_FIT", "GPU / VRAM",
+		"Enable llama.cpp automatic fit of unset memory options (default \"on\")", "on",
+		"llama.cpp automatic memory fit (default \"on\") and its VRAM margin in MiB.",
+		strVar("LLAMA_ARG_FIT")),
+	spec("LLAMA_ARG_FIT_TARGET", "GPU / VRAM",
+		"Target free VRAM margin per device for llama.cpp fit (MiB)", "1024", "",
+		strVar("LLAMA_ARG_FIT_TARGET")),
+	spec("LLAMA_ARG_BATCH", "GPU / VRAM",
+		"llama-server prompt batch cap: max logical tokens per iteration (default 2048)", "1024",
+		"Prompt processing batch caps for llama-server: logical max tokens per\niteration (default 2048) and physical chunk size fed to each GPU kernel\n(ubatch, default 512). Lowering ubatch shortens kernels, which guards\nagainst the driver watchdog killing long prompts.\nNOTE: crashes during generation are NOT fixed by this — see GGML_CUDA_DISABLE_GRAPHS.",
+		strVar("LLAMA_ARG_BATCH")),
+	spec("LLAMA_ARG_UBATCH", "GPU / VRAM",
+		"llama-server physical chunk size fed to each GPU kernel (ubatch, default 512); lowers kernel time vs watchdog timeouts", "256", "",
+		strVar("LLAMA_ARG_UBATCH")),
+	spec("GGML_CUDA_DISABLE_GRAPHS", "GPU / VRAM",
+		"Disable llama.cpp CUDA graphs (1 = off). Workaround for the sm_120 GPU-channel hang: RC watchdog + Xid 8 -> 'CUDA error: the launch timed out and was terminated'", "1",
+		"Disable CUDA graphs in llama.cpp (1 = off).\nBlackwell sm_120 (RTX 50xx): graph replay may wedge the GPU channel, the\ndriver RC watchdog fires after 7 s -> kernel \"Xid 8\" -> llama-server aborts\nwith \"CUDA error: the launch timed out and was terminated\".\nCost: ~10-15% generation speed. Remove/false if a fixed llama.cpp build is used.\nNOTE: this line lives ACTIVE in /etc/ollama/env; in ~/.ollama/env it is kept\ncommented out so that \"Recreate env vars\" does not change behaviour.",
+		strVar("GGML_CUDA_DISABLE_GRAPHS")),
+
+	// --- DEBUG AND DIAGNOSTICS -------------------------------------------
+	spec("OLLAMA_DEBUG", "DEBUG AND DIAGNOSTICS",
+		"Show additional debug information (e.g. OLLAMA_DEBUG=1)", "1",
+		"Log level: 0/false = info (default), 1/true = debug, 2 = trace.",
+		func() any { return LogLevel() }),
+	spec("OLLAMA_DEBUG_LOG_REQUESTS", "DEBUG AND DIAGNOSTICS",
+		"Log inference request bodies and replay curl commands to a temp directory", "1",
+		"Dump inference request bodies and replayable curl commands to a temp dir.",
+		func() any { return DebugLogRequests() }),
+	spec("OLLAMA_GO_TEMPLATE", "DEBUG AND DIAGNOSTICS",
+		"Enable Modelfile TEMPLATE based rendering when available", "1",
+		"Render Modelfile TEMPLATE (Go templates) when the model has one.",
+		func() any { return GoTemplate(true) }),
+	spec("OLLAMA_AUTH", "DEBUG AND DIAGNOSTICS",
+		"Enable client-server authentication", "1",
+		"Server-side authentication between client and server.",
+		func() any { return UseAuth() }),
+	spec("OLLAMA_EXPERIMENT", "DEBUG AND DIAGNOSTICS",
+		"Comma separated experimental feature switches", "",
+		"Comma separated experimental feature switches.",
+		strVar("OLLAMA_EXPERIMENT")),
+
+	// --- CLOUD -----------------------------------------------------------
+	spec("OLLAMA_NO_CLOUD", "CLOUD",
+		"Disable Ollama cloud features (remote inference and web search)", "1",
+		"Disable cloud features (remote inference, web search).",
+		func() any { return NoCloud() }),
+	spec("OLLAMA_CLOUD_BASE_URL", "CLOUD",
+		"Cloud proxy base URL (default https://ollama.com:443)", "",
+		"Override the cloud proxy base URL (testing / self-hosted proxy).",
+		strVar("OLLAMA_CLOUD_BASE_URL")),
+
+	// --- EXTERNAL PROVIDERS ----------------------------------------------
+	spec("OLLAMA_PROVIDERS_CONFIG", "EXTERNAL PROVIDERS (providers.json)",
+		"Explicit path to providers.json (default $OLLAMA_HOME/providers.json)", "/home/user/.ollama/providers.json",
+		"Explicit path to providers.json. Default: $OLLAMA_HOME/providers.json\nor ~/.ollama/providers.json",
+		strVar("OLLAMA_PROVIDERS_CONFIG")),
+	spec("OLLAMA_HOME", "EXTERNAL PROVIDERS (providers.json)",
+		"Base dir for ollama-owned config: providers.json, system prompt (default ~/.ollama)", "/home/user/.ollama",
+		"Base directory for ollama-owned config (providers.json, prompt file).",
+		strVar("OLLAMA_HOME")),
+	spec("OLLAMA_EXTERNAL_SYSTEM_PROMPT", "EXTERNAL PROVIDERS (providers.json)",
+		"File whose contents replace the built-in system prompt", "/home/user/.ollama/system-prompt.md",
+		"Replace the built-in system prompt with the one from this file.",
+		strVar("OLLAMA_EXTERNAL_SYSTEM_PROMPT")),
+	spec("OLLAMA_CREATE_REMOTE", "EXTERNAL PROVIDERS (providers.json)",
+		"Force model creation through the server API even when the server is local", "1",
+		"Force model creation through the server API even when the server is local.",
+		func() any { return CreateRemote() }),
+
+	// --- TUI / AGENT ------------------------------------------------------
+	spec("LAMA_MODEL", "TUI / AGENT (lama)",
+		"Default model of the `lama` TUI launcher binary (required, no built-in default)", "lama",
+		"TUI launcher's model (REQUIRED, no built-in default).",
+		func() any { return LAMADefaultModel() }),
+	spec("BEE_AGENT_MODEL", "TUI / AGENT (lama)",
+		"Default brain model for bee sub-agents spawned by delegate (required, independent of LAMA_MODEL)", "your/provider/model",
+		"Sub-agent (bee) brain model (REQUIRED, no built-in default).\nSeparate variable from LAMA_MODEL — bee and lama are independent.",
+		func() any { return BeeBrain() }),
+	spec("OLLAMA_AGENT_DISABLE_WEBSEARCH", "TUI / AGENT (lama)",
+		"Disable the agent's web_search / web_fetch tools", "1",
+		"Disable the agent's web_search / web_fetch tools.",
+		strVar("OLLAMA_AGENT_DISABLE_WEBSEARCH")),
+	spec("OLLAMA_AGENT_DISABLE_SHELL", "TUI / AGENT (lama)",
+		"Disable the agent's shell tools (bash / powershell)", "1",
+		"Disable the agent's shell tools (bash / powershell).",
+		strVar("OLLAMA_AGENT_DISABLE_SHELL")),
+	spec("OLLAMA_AGENT_DISABLE_DELEGATE", "TUI / AGENT (lama)",
+		"Disable the delegate tool (sub-agent spawn/pause/feed/stop)", "1",
+		"Disable the delegate tool (sub-agent spawn/pause/feed/stop). Enabled by default.",
+		strVar("OLLAMA_AGENT_DISABLE_DELEGATE")),
+	spec("OLLAMA_BASH_PERSONAL", "TUI / AGENT (lama)",
+		"Personal bash profile (rc.sh sourcing + aliases); set off|no|0|false for plain bash", "off",
+		"Disable the personal bash profile (rc.sh sourcing + alias promotion + history).\nSet to off|no|0|false for plain bash without ~/.ollama/agent/rc.sh.",
+		strVar("OLLAMA_BASH_PERSONAL")),
+	spec("OLLAMA_SKILLS", "TUI / AGENT (lama)",
+		"Extra skills directory for the agent (default ~/.ollama/skills)", "/home/user/.ollama/skills",
+		"Extra skills directory for the agent.",
+		strVar("OLLAMA_SKILLS")),
+	spec("OLLAMA_EDITOR", "TUI / AGENT (lama)",
+		"Path to editor for interactive prompt editing (Ctrl+G)", "vim",
+		"Editor used by Ctrl+G prompt editing.",
+		func() any { return Editor() }),
+	spec("OLLAMA_NOHISTORY", "TUI / AGENT (lama)",
+		"Do not preserve readline history", "1",
+		"Do not keep readline history.",
+		func() any { return NoHistory() }),
+
+	// --- SCHEDULING -------------------------------------------------------
+	spec("OLLAMA_SCHED_SPREAD", "SCHEDULING",
+		"Always schedule model across all GPUs", "1",
+		"Always spread a model across all GPUs.",
+		func() any { return SchedSpread() }),
+
+	// --- NETWORK / PROXY --------------------------------------------------
+	spec("HTTP_PROXY", "NETWORK / PROXY",
+		"HTTP proxy", "http://proxy.local:3128",
+		"HTTP proxy for model pulls behind a corporate firewall.\nLowercase variants are honoured as well on Linux/macOS.",
+		strVar("HTTP_PROXY")),
+	spec("HTTPS_PROXY", "NETWORK / PROXY",
+		"HTTPS proxy", "http://proxy.local:3128", "",
+		strVar("HTTPS_PROXY")),
+	spec("NO_PROXY", "NETWORK / PROXY",
+		"No proxy", "127.0.0.1,localhost", "",
+		strVar("NO_PROXY")),
+	spec("http_proxy", "NETWORK / PROXY",
+		"HTTP proxy", "http://proxy.local:3128",
+		"Windows environment variables are case-insensitive, so the lowercase\nduplicates below are only shown on Linux/macOS.",
+		strVar("http_proxy"), "windows"),
+	spec("https_proxy", "NETWORK / PROXY", "HTTPS proxy", "http://proxy.local:3128", "",
+		strVar("https_proxy"), "windows"),
+	spec("no_proxy", "NETWORK / PROXY", "No proxy", "127.0.0.1,localhost", "",
+		strVar("no_proxy"), "windows"),
+}
+
+// appliesToOS reports whether the spec is meaningful on the current OS.
+func (s VarSpec) appliesToOS() bool {
+	for _, skip := range s.SkipOS {
+		if skip == runtime.GOOS {
+			return false
+		}
+	}
+	return true
+}
+
+// Specs returns the registry entries that apply to the current OS, in the
+// canonical order (the order used by the TUI table and the env-file reference).
+func Specs() []VarSpec {
+	out := make([]VarSpec, 0, len(specRegistry))
+	for _, s := range specRegistry {
+		if s.appliesToOS() {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// FindSpec returns the registry entry for name.
+func FindSpec(name string) (VarSpec, bool) {
+	for _, s := range specRegistry {
+		if s.Name == name {
+			return s, true
+		}
+	}
+	return VarSpec{}, false
+}
+
+// EnvFileTemplate renders the reference env file from the registry: every
+// variable appears commented out, grouped by section, with its sample value.
+func EnvFileTemplate() string {
+	var b strings.Builder
+	b.WriteString(`# =====================================================================
+# Ollama — environment reference (recreated by TUI → Service)
+#
+# Priority: ~/.ollama/env  >  process env  >  /etc/ollama/env
+# This file overrides the system file, so it ships fully commented out:
+# uncomment a line to activate it. Nothing here changes behaviour yet.
+#
+# Format: KEY=VALUE, one per line. Comments must be whole lines (no
+# inline comments). Quotes around values are stripped.
+#
+# This file is GENERATED from envconfig/registry.go — do not hand-edit the
+# list of variables in the template, add a VarSpec there instead.
+# =====================================================================
+`)
+
+	for _, sec := range sectionOrder {
+		var lines []string
+		for _, s := range Specs() {
+			if s.Section != sec.title {
+				continue
+			}
+			for _, c := range s.Comment {
+				lines = append(lines, "# "+c)
+			}
+			lines = append(lines, fmt.Sprintf("# %s=%s", s.Name, s.Sample))
+			lines = append(lines, "")
+		}
+		if len(lines) == 0 {
+			continue
+		}
+		b.WriteString("\n# ---------------------------------------------------------------------\n")
+		b.WriteString("# " + sec.title + "\n")
+		if sec.caption != "" {
+			b.WriteString("# " + sec.caption + "\n")
+		}
+		b.WriteString("# ---------------------------------------------------------------------\n\n")
+		b.WriteString(strings.Join(lines, "\n"))
+	}
+	return b.String()
+}

@@ -5,7 +5,6 @@ import (
 	"os/exec"
 	"runtime"
 	"slices"
-	"sort"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -426,11 +425,12 @@ func (m model) updateService(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 // ~/.ollama/env > process env > /etc/ollama/env.
 func effectiveEnvVarLines() []string {
 	vars := envconfig.AsMap()
+	// Order comes from the single variable registry (envconfig/registry.go),
+	// so the TUI table, the CLI help and the env-file reference always agree.
 	keys := make([]string, 0, len(vars))
-	for k := range vars {
-		keys = append(keys, k)
+	for _, spec := range envconfig.Specs() {
+		keys = append(keys, spec.Name)
 	}
-	sort.Strings(keys)
 
 	lines := []string{
 		"Values for the CURRENT TUI process.",
