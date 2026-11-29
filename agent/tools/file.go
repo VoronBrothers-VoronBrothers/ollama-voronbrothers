@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -211,7 +212,7 @@ func (e *Edit) Execute(ctx context.Context, toolCtx agent.ToolContext, args map[
 	if replaceAll {
 		matches := strings.Count(content, edits[0].OldText)
 		if matches == 0 {
-			return agent.ToolResult{}, fmt.Errorf("old_text was not found in %s", path)
+			return agent.ToolResult{}, editNotFoundError(path, 0, 1, content, edits[0].OldText)
 		}
 		updated = strings.ReplaceAll(content, edits[0].OldText, edits[0].NewText)
 		replacements = matches
@@ -223,7 +224,7 @@ func (e *Edit) Execute(ctx context.Context, toolCtx agent.ToolContext, args map[
 		for i, edit := range edits {
 			count := strings.Count(content, edit.OldText)
 			if count == 0 {
-				return agent.ToolResult{}, editNotFoundError(path, i, len(edits))
+				return agent.ToolResult{}, editNotFoundError(path, i, len(edits), content, edit.OldText)
 			}
 			if count > 1 {
 				return agent.ToolResult{}, editAmbiguousError(path, i, len(edits), count)
@@ -433,11 +434,135 @@ func editTextArg(entry map[string]any, keys ...string) (string, bool) {
 	return "", false
 }
 
-func editNotFoundError(path string, editIndex, totalEdits int) error {
-	if totalEdits == 1 {
-		return fmt.Errorf("old_text was not found in %s", path)
+// editNotFoundError builds the "old_text not found" error for an edit, with a
+// fuzzy hint about where the closest match is when one exists.
+func editNotFoundError(path string, editIndex, totalEdits int, content, oldText string) error {
+	subject := "old_text"
+	if totalEdits > 1 {
+		subject = fmt.Sprintf("edits[%d].old_text", editIndex)
 	}
-	return fmt.Errorf("edits[%d].old_text was not found in %s", editIndex, path)
+	msg := subject + " was not found in " + path
+	if hint := fuzzyEditHint(content, oldText); hint != "" {
+		msg += "; " + hint
+	}
+	return fmt.Errorf("%s", msg)
+}
+
+// fuzzyEditHint builds a short diagnostic for an oldText that was not found in
+// content: where the closest matching region starts (1-based line), how
+// similar it is, and where the two texts first diverge. Returns "" when no
+// close match exists or the work budget runs out, so callers fall back to the
+// plain "not found" message.
+func fuzzyEditHint(content, oldText string) string {
+	wantLines := strings.Split(strings.TrimSuffix(oldText, "\n"), "\n")
+	haveLines := strings.Split(strings.TrimSuffix(content, "\n"), "\n")
+	n := len(wantLines)
+	if n == 0 || len(haveLines) < n {
+		return ""
+	}
+	wantStr := strings.Join(wantLines, "\n")
+
+	const maxCells = 400_000 // Levenshtein cells budget for the whole search
+	var ops int
+	bestIdx, bestDist := -1, math.MaxInt
+	for i := 0; i+n <= len(haveLines); i++ {
+		window := strings.Join(haveLines[i:i+n], "\n")
+		d := levDistance(wantStr, window, bestDist-1, maxCells, &ops)
+		if d < bestDist {
+			bestDist = d
+			bestIdx = i
+			if bestDist == 0 {
+				break // exact match; caller would have found it already, but be safe
+			}
+		}
+	}
+	if bestIdx < 0 {
+		return ""
+	}
+	window := strings.Join(haveLines[bestIdx:bestIdx+n], "\n")
+	maxLen := max(len([]rune(wantStr)), len([]rune(window)))
+	if maxLen == 0 || bestDist >= maxLen {
+		return ""
+	}
+	pct := (100 * (maxLen - bestDist)) / maxLen
+	if pct < 50 { // not close enough to be useful
+		return ""
+	}
+
+	// Locate the first divergence: line by line, then code point by code point.
+	for j := 0; j < n; j++ {
+		wl, hl := wantLines[j], haveLines[bestIdx+j]
+		if wl == hl {
+			continue
+		}
+		rw, rh := []rune(wl), []rune(hl)
+		k := 0
+		for k < len(rw) && k < len(rh) && rw[k] == rh[k] {
+			k++
+		}
+		exp := "<end of text>"
+		if k < len(rw) {
+			exp = fmt.Sprintf("%q", truncRunes(string(rw[k:]), 50))
+		}
+		got := "<end of text>"
+		if k < len(rh) {
+			got = fmt.Sprintf("%q", truncRunes(string(rh[k:]), 50))
+		}
+		return fmt.Sprintf("closest match starts at line %d (%d%% similar); first difference near file line %d: expected %s, found %s",
+			bestIdx+1, pct, bestIdx+j+1, exp, got)
+	}
+	return ""
+}
+
+// levDistance computes Levenshtein distance between a and b (code points)
+// using two-row DP with early termination: if any row's minimum exceeds limit,
+// the true distance is known to be > limit, so it returns limit+1 without
+// finishing. ops accumulates work; once *ops passes budget it also returns an
+// upper bound that can never improve on the caller's best candidate.
+func levDistance(a, b string, limit int, budget int, ops *int) int {
+	ra := []rune(a)
+	rb := []rune(b)
+	if len(ra)-len(rb) > limit || len(rb)-len(ra) > limit { // distance >= length difference
+		return limit + 1
+	}
+	prev := make([]int, len(rb)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	cur := make([]int, len(rb)+1)
+	for i := 1; i <= len(ra); i++ {
+		*ops += len(rb) + 1
+		if *ops > budget {
+			return limit + 1
+		}
+		cur[0] = i
+		minV := cur[0]
+		for j := 1; j <= len(rb); j++ {
+			cost := 1
+			if ra[i-1] == rb[j-1] {
+				cost = 0
+			}
+			v := min(prev[j]+1, cur[j-1]+1, prev[j-1]+cost)
+			cur[j] = v
+			if v < minV {
+				minV = v
+			}
+		}
+		if minV > limit {
+			return limit + 1
+		}
+		prev, cur = cur, prev
+	}
+	return prev[len(rb)]
+}
+
+// truncRunes limits s to n code points, appending an ellipsis when truncated.
+func truncRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "…"
 }
 
 func editAmbiguousError(path string, editIndex, totalEdits, occurrences int) error {

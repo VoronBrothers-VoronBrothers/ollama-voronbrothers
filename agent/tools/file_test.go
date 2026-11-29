@@ -756,3 +756,61 @@ func TestReadNonexistentFile(t *testing.T) {
 		t.Fatalf("err = %v, want IsNotExist", err)
 	}
 }
+
+func TestFuzzyEditHintCloseMatch(t *testing.T) {
+	content := "first line\nfunc Foo(ctx context.Context) {\n\treturn nil\n}\n"
+	hint := fuzzyEditHint(content, "func foo(ctx context.Context) {") // case typo
+	if hint == "" {
+		t.Fatal("expected a hint for a near match")
+	}
+	for _, want := range []string{"line 2", "% similar", "first difference"} {
+		if !strings.Contains(hint, want) {
+			t.Fatalf("hint %q missing %q", hint, want)
+		}
+	}
+}
+
+func TestFuzzyEditHintNoCloseMatch(t *testing.T) {
+	content := "alpha\nbeta\ngamma\n"
+	if hint := fuzzyEditHint(content, "completely different text"); hint != "" {
+		t.Fatalf("expected no hint, got %q", hint)
+	}
+}
+
+func TestFuzzyEditHintOldTextTooLongForFile(t *testing.T) {
+	content := "only one line\n"
+	if hint := fuzzyEditHint(content, "line one\nline two\nline three"); hint != "" {
+		t.Fatalf("expected no hint, got %q", hint)
+	}
+}
+
+func TestFuzzyEditHintMultiLineFirstDivergence(t *testing.T) {
+	content := "a\nb\nc\nd\n"
+	hint := fuzzyEditHint(content, "a\nx\nc") // second line differs
+	if hint == "" || !strings.Contains(hint, "file line 2") {
+		t.Fatalf("hint = %q", hint)
+	}
+}
+
+func TestEditNotFoundErrorIncludesFuzzyHint(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "note.txt")
+	if err := os.WriteFile(path, []byte("hello world\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := (&Edit{}).Execute(context.Background(), agent.ToolContext{WorkingDir: dir}, map[string]any{
+		"path":     "note.txt",
+		"old_text": "hello wrld", // dropped letter — the classic quantized-model typo
+		"new_text": "hi",
+	})
+	if err == nil {
+		t.Fatal("expected edit to fail")
+	}
+	if !strings.Contains(err.Error(), "was not found in note.txt") {
+		t.Fatalf("err = %v", err)
+	}
+	if !strings.Contains(err.Error(), "% similar") {
+		t.Fatalf("err missing fuzzy hint: %v", err)
+	}
+}
