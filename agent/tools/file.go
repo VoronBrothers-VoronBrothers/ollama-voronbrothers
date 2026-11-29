@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -604,6 +605,9 @@ func normalizeToolPath(workingDir, path string) (string, error) {
 func openRegularFile(abs string) (*os.File, os.FileInfo, error) {
 	info, err := os.Lstat(abs)
 	if err != nil {
+		if h := pathNotFoundHint(abs); os.IsNotExist(err) && h != "" {
+			err = errors.Join(err, fmt.Errorf("hint: %s", h))
+		}
 		return nil, nil, err
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
@@ -626,6 +630,83 @@ func openRegularFile(abs string) (*os.File, os.FileInfo, error) {
 		return nil, nil, err
 	}
 	return file, info, nil
+}
+
+// nameSimilarity returns the Levenshtein similarity ratio [0..1] of two names.
+func nameSimilarity(a, b string) float64 {
+	maxLen := max(len([]rune(a)), len([]rune(b)))
+	if maxLen == 0 {
+		return 1
+	}
+	d := levDistance(a, b, math.MaxInt, 10_000, new(int))
+	return 1 - float64(d)/float64(maxLen)
+}
+
+// pathNotFoundHint builds a "did you mean" hint for a missing path: it finds
+// the deepest existing ancestor directory, suggests similarly named entries
+// (similarity >= 70%), and lists that directory's subdirectories so the model
+// can see what actually exists. Returns "" when there is nothing useful to say.
+func pathNotFoundHint(requested string) string {
+	dir := filepath.Dir(requested)
+	for !isDir(dir) { // walk up until an existing ancestor (or root)
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "" // reached the filesystem root without finding a directory
+		}
+		dir = parent
+	}
+
+	rel, err := filepath.Rel(dir, requested)
+	if err != nil || rel == "." {
+		return ""
+	}
+	firstMissing := strings.Split(rel, string(os.PathSeparator))[0]
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return ""
+	}
+
+	type cand struct {
+		name  string
+		ratio float64
+	}
+	var cands []cand
+	var subs []string
+	dirCount := 0
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() {
+			dirCount++
+			if len(subs) < 8 {
+				subs = append(subs, name)
+			}
+		}
+		if r := nameSimilarity(firstMissing, name); r >= 0.7 && name != firstMissing {
+			cands = append(cands, cand{name, r})
+		}
+	}
+
+	var parts []string
+	if len(cands) > 0 {
+		slices.SortFunc(cands, func(a, b cand) int { return cmp.Compare(b.ratio, a.ratio) })
+		if len(cands) > 3 {
+			cands = cands[:3]
+		}
+		quoted := make([]string, len(cands))
+		for i, c := range cands {
+			quoted[i] = fmt.Sprintf("%q", c.name)
+		}
+		parts = append(parts, "did you mean "+strings.Join(quoted, ", ")+"?")
+	}
+	if dirCount > 0 { // subdirs listed even with no similar names: renames are the common case
+		more := ""
+		if dirCount > len(subs) {
+			more = fmt.Sprintf(", … (+%d more)", dirCount-len(subs))
+		}
+		parts = append(parts, fmt.Sprintf("subdirectories in %s: %s%s", dir, strings.Join(subs, ", "), more))
+	}
+	return strings.Join(parts, "; ")
 }
 
 func rejectNonRegularFile(path string, info os.FileInfo) error {

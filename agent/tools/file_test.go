@@ -752,8 +752,8 @@ func TestReadNonexistentFile(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for nonexistent file")
 	}
-	if !os.IsNotExist(err) {
-		t.Fatalf("err = %v, want IsNotExist", err)
+	if !strings.Contains(err.Error(), "no such file") {
+		t.Fatalf("err = %v, want not-exist error", err)
 	}
 }
 
@@ -812,5 +812,46 @@ func TestEditNotFoundErrorIncludesFuzzyHint(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "% similar") {
 		t.Fatalf("err missing fuzzy hint: %v", err)
+	}
+}
+
+func TestPathNotFoundHintSimilarNameAndSubdirs(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "kb"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "file.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	hint := pathNotFoundHint(filepath.Join(dir, "fil.txt")) // one letter off
+	if !strings.Contains(hint, `"file.txt"`) {
+		t.Fatalf("hint = %q", hint)
+	}
+
+	// Missing intermediate directory: no similar name, but subdirs must be listed.
+	hint = pathNotFoundHint(filepath.Join(dir, "base", "znaniya", "x.txt"))
+	if !strings.Contains(hint, "subdirectories in "+dir+": kb") {
+		t.Fatalf("hint = %q", hint)
+	}
+}
+
+func TestReadMissingFileIncludesPathHint(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "hello.txt"), []byte("hi"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := (&Read{}).Execute(context.Background(), agent.ToolContext{WorkingDir: dir}, map[string]any{
+		"path": "helo.txt", // dropped letter — the classic quantized-model typo
+	})
+	if err == nil {
+		t.Fatal("expected error for missing file")
+	}
+	if !strings.Contains(err.Error(), "no such file") {
+		t.Fatalf("err = %v, want not-exist error", err)
+	}
+	if !strings.Contains(err.Error(), "did you mean \"hello.txt\"") {
+		t.Fatalf("err missing path hint: %v", err)
 	}
 }
