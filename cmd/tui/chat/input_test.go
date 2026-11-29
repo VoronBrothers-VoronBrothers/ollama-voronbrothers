@@ -102,7 +102,8 @@ func TestChatHelpCommandShowsV1Commands(t *testing.T) {
 		"- `/help`: show commands",
 		"- `/bye`: exit",
 		"- `/prompt`: show full prompt, tools, and messages",
-		"- `/save [filename|path]`: save request JSON to ~/.ollama/chats (or explicit path)",
+		"- `/save [filename|path]`: save messages with send times to ~/.ollama/chats",
+		"- `/save-clear [filename|path]`: save raw request JSON (old /save format)",
 		"**Shortcuts**",
 		"- `shift+enter`: insert a newline",
 		"- `shift+tab`: toggle permission mode",
@@ -189,16 +190,17 @@ func TestChatSaveCommandMultiWordArgs(t *testing.T) {
 	}
 }
 
-func TestChatSaveCommandWritesRequestJSON(t *testing.T) {
+func TestChatSaveCommandWritesMessagesWithTimes(t *testing.T) {
 	dir := t.TempDir()
+	t0 := time.Date(2026, 11, 29, 15, 4, 3, 0, time.Local)
 	m := chatModel{
 		input:      []rune("/save ./request"),
 		workingDir: dir,
-		opts: Options{
-			Model:        "llama3.2",
-			SystemPrompt: "You are Ollama.",
+		opts:       Options{Model: "llama3.2"},
+		entries: []chatEntry{
+			{role: "user", content: "hello", startedAt: t0},
+			{role: "assistant", content: "hi there", startedAt: t0.Add(6 * time.Second)},
 		},
-		messages: []api.Message{{Role: "user", Content: "hello"}},
 	}
 
 	updated, cmd := m.handleSubmit()
@@ -216,14 +218,16 @@ func TestChatSaveCommandWritesRequestJSON(t *testing.T) {
 	}
 	raw := string(data)
 	for _, want := range []string{
+		`"saved_at":`,
 		`"model": "llama3.2"`,
-		`"role": "system"`,
-		`"content": "You are Ollama."`,
 		`"role": "user"`,
+		`"sent_at": "2026-11-29 15:04:03"`,
 		`"content": "hello"`,
+		`"role": "assistant"`,
+		`"content": "hi there"`,
 	} {
 		if !strings.Contains(raw, want) {
-			t.Fatalf("saved request missing %q:\n%s", want, raw)
+			t.Fatalf("saved file missing %q:\n%s", want, raw)
 		}
 	}
 	got := fm.entries[len(fm.entries)-1].content
@@ -1441,7 +1445,7 @@ func TestChatSlashCommandSuggestionsIncludePromptAndSave(t *testing.T) {
 		description string
 	}{
 		{input: "/pr", command: "/prompt", description: "show full prompt, tools, and messages"},
-		{input: "/sa", command: "/save", description: "save request JSON to ~/.ollama/chats (or explicit path)"},
+		{input: "/sa", command: "/save", description: "save messages with send times to ~/.ollama/chats"},
 	} {
 		t.Run(tt.command, func(t *testing.T) {
 			m := chatModel{input: []rune(tt.input)}
@@ -1685,5 +1689,83 @@ func TestChatEnterCompletesHighlightedFileMentionWithoutSubmitting(t *testing.T)
 	}
 	if completions := m.mentionCompletions(); completions != nil {
 		t.Fatalf("mention selector remained visible after selection: %#v", completions)
+	}
+}
+
+func TestChatSaveClearCommandWritesRawRequestJSON(t *testing.T) {
+	dir := t.TempDir()
+	m := chatModel{
+		input:      []rune("/save-clear ./request"),
+		workingDir: dir,
+		opts: Options{
+			Model:        "llama3.2",
+			SystemPrompt: "You are Ollama.",
+		},
+		messages: []api.Message{{Role: "user", Content: "hello"}},
+	}
+
+	updated, cmd := m.handleSubmit()
+	if cmd != nil {
+		t.Fatal("/save-clear should not start a command")
+	}
+	fm := updated.(chatModel)
+	if fm.status != "saved" {
+		t.Fatalf("status = %q, want saved", fm.status)
+	}
+
+	data, err := os.ReadFile(filepath.Join(dir, "request.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := string(data)
+	for _, want := range []string{
+		`"model": "llama3.2"`,
+		`"role": "system"`,
+		`"content": "You are Ollama."`,
+		`"role": "user"`,
+		`"content": "hello"`,
+	} {
+		if !strings.Contains(raw, want) {
+			t.Fatalf("saved request missing %q:\n%s", want, raw)
+		}
+	}
+	got := fm.entries[len(fm.entries)-1].content
+	if !strings.HasPrefix(got, "saved to ") || !strings.HasSuffix(got, "request.json") {
+		t.Fatalf("save entry = %q, want 'saved to ...request.json'", got)
+	}
+}
+
+func TestChatSaveClearCommandMultiWordArgs(t *testing.T) {
+	m := chatModel{
+		input: []rune("/save-clear foo bar"),
+		opts:  Options{Model: "llama3.2"},
+	}
+
+	updated, cmd := m.handleSubmit()
+	if cmd != nil {
+		t.Fatal("/save-clear should not start a command")
+	}
+	fm := updated.(chatModel)
+	if fm.status != "error" || !strings.Contains(fm.entries[len(fm.entries)-1].content, "usage: /save [filename|path]") {
+		t.Fatalf("entries = %#v, want usage error", fm.entries)
+	}
+}
+
+func TestChatSaveAliasRussian(t *testing.T) {
+	dir := t.TempDir()
+	m := chatModel{
+		input:      []rune("/сохранить-чат ./request"),
+		workingDir: dir,
+		opts:       Options{Model: "llama3.2"},
+		entries:    []chatEntry{{role: "user", content: "hello", startedAt: time.Now()}},
+	}
+
+	updated, _ := m.handleSubmit()
+	fm := updated.(chatModel)
+	if fm.status != "saved" {
+		t.Fatalf("status = %q, want saved", fm.status)
+	}
+	if _, err := os.ReadFile(filepath.Join(dir, "request.json")); err != nil {
+		t.Fatal(err)
 	}
 }

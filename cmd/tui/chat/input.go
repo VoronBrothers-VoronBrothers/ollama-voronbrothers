@@ -76,7 +76,8 @@ var chatSlashCommands = []chatSlashCommand{
 	{name: "/debug-dialog", usage: "/debug-dialog [on|off]", description: "globally toggle continuous dialog JSONL log chat-*-dialog.jsonl (default off; independent from /predsave-compaction)", aliases: []string{"/дебаг-диалог"}},
 	{name: "/token", description: "show stop reason and token counts under replies (toggle)", aliases: []string{"/токен"}},
 	{name: "/fullthink", description: "show/hide full thinking details (toggle)", aliases: []string{"/фуллмысль"}},
-	{name: "/save", usage: "/save [filename|path]", description: "save request JSON to ~/.ollama/chats (or explicit path)"},
+	{name: "/save", usage: "/save [filename|path]", description: "save messages with send times to ~/.ollama/chats", aliases: []string{"/сохранить-чат"}},
+	{name: "/save-clear", usage: "/save-clear [filename|path]", description: "save raw request JSON (old /save format)"},
 	{name: "/add", usage: "/add <paths...>", description: "attach files (text/code/PDF) to context; folders = top-level only", aliases: []string{"/прикрепить"}},
 }
 
@@ -335,6 +336,8 @@ func (m *chatModel) submitInput(input string) (tea.Model, tea.Cmd) {
 		return m.handlePromptCommand(args)
 	case command == "/save":
 		return m.handleSaveCommand(args)
+	case command == "/save-clear":
+		return m.handleSaveClearCommand(args)
 	case command == "/new" && args == "":
 		return m.resetChat("new chat")
 	case command == "/compact" && args == "":

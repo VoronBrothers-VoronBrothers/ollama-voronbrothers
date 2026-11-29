@@ -27,12 +27,62 @@ type chatPromptDebug struct {
 
 const maxPromptDebugToolResultRunes = 400
 
+// savedMessage — одно сообщение (user/agent) в файле /save со временем отправки.
+type savedMessage struct {
+	Role    string `json:"role"`
+	SentAt  string `json:"sent_at,omitempty"` // время отправки сообщения
+	Content string `json:"content"`
+}
+
+// saveDocument — верхний уровень файла /save: общая дата и время вверху,
+// затем все сообщения сессии со временем над каждым.
+type saveDocument struct {
+	SavedAt      string         `json:"saved_at"`                // когда файл сохранён
+	SessionStart string         `json:"session_start,omitempty"` // первое сообщение сессии
+	Model        string         `json:"model,omitempty"`
+	MessageCount int            `json:"message_count"`
+	Messages     []savedMessage `json:"messages"`
+}
+
+const savedTimeFormat = "2006-01-02 15:04:05"
+
+// saveDoc собирает документ для /save из записей чата:
+// только user/assistant, время — startedAt записи (fallback finishedAt).
+func (m chatModel) saveDoc() saveDocument {
+	msgs := make([]savedMessage, 0, len(m.entries))
+	var sessionStart string
+	for _, e := range m.entries {
+		if e.role != "user" && e.role != "assistant" {
+			continue
+		}
+		t := e.startedAt
+		if t.IsZero() {
+			t = e.finishedAt
+		}
+		sent := ""
+		if !t.IsZero() {
+			sent = t.Format(savedTimeFormat)
+			if sessionStart == "" {
+				sessionStart = sent
+			}
+		}
+		msgs = append(msgs, savedMessage{Role: e.role, SentAt: sent, Content: e.content})
+	}
+	return saveDocument{
+		SavedAt:      time.Now().Format(savedTimeFormat),
+		SessionStart: sessionStart,
+		Model:        m.opts.Model,
+		MessageCount: len(msgs),
+		Messages:     msgs,
+	}
+}
+
 func (m *chatModel) handleSaveCommand(args string) (tea.Model, tea.Cmd) {
 	path, err := saveTargetPath(args, m.debugWorkingDirStr())
 	if err != nil {
 		return m.addDebugError(err)
 	}
-	raw, err := m.rawRequestJSON()
+	data, err := json.MarshalIndent(m.saveDoc(), "", "  ")
 	if err != nil {
 		return m.addDebugError(err)
 	}
@@ -40,7 +90,30 @@ func (m *chatModel) handleSaveCommand(args string) (tea.Model, tea.Cmd) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return m.addDebugError(err)
 	}
-	if err := os.WriteFile(path, []byte(raw+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(path, append(data, '\n'), 0o644); err != nil {
+		return m.addDebugError(err)
+	}
+	m.entries = append(m.entries, newSlashEntry("saved to "+path))
+	m.status = "saved"
+	return *m, nil
+}
+
+// handleSaveClearCommand — старое поведение /save: сырой JSON запроса модели.
+func (m *chatModel) handleSaveClearCommand(args string) (tea.Model, tea.Cmd) {
+	path, err := saveTargetPath(args, m.debugWorkingDirStr())
+	if err != nil {
+		return m.addDebugError(err)
+	}
+	req, _ := m.requestPreview()
+	data, err := json.MarshalIndent(req, "", "  ")
+	if err != nil {
+		return m.addDebugError(err)
+	}
+
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return m.addDebugError(err)
+	}
+	if err := os.WriteFile(path, append(data, '\n'), 0o644); err != nil {
 		return m.addDebugError(err)
 	}
 	m.entries = append(m.entries, newSlashEntry("saved to "+path))
@@ -193,7 +266,7 @@ func (m chatModel) renderPromptDebug(width, height int) string {
 
 	header := []string{
 		chatPickerTitleStyle.Render("Prompt"),
-		chatPickerMetaStyle.Render("full request preview • /save <filename> saved as ~/.ollama/chats/<filename>.json"),
+		chatPickerMetaStyle.Render("full request preview • /save <name> → ~/.ollama/chats/<name>.json (messages + times)"),
 		"",
 	}
 	footer := chatPickerMetaStyle.Render("↑/↓ scroll • pgup/pgdn page • enter/esc close")
@@ -239,15 +312,6 @@ func (m *chatModel) addDebugError(err error) (tea.Model, tea.Cmd) {
 	m.entries = append(m.entries, newChatEntry(chatEntry{role: "error", content: err.Error(), err: err.Error()}))
 	m.status = "error"
 	return *m, nil
-}
-
-func (m chatModel) rawRequestJSON() (string, error) {
-	req, _ := m.requestPreview()
-	data, err := json.MarshalIndent(req, "", "  ")
-	if err != nil {
-		return "", err
-	}
-	return string(data), nil
 }
 
 func (m chatModel) requestPreview() (api.ChatRequest, int) {
