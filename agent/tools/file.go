@@ -115,7 +115,7 @@ func (e *Edit) Name() string {
 }
 
 func (e *Edit) Description() string {
-	return "Edit a file by exact-text replacement."
+	return "Edit a file by exact-text replacement. If any edit in the batch fails, ALL failing old_texts are listed together and the file is left unchanged."
 }
 
 func (e *Edit) Schema() api.ToolFunction {
@@ -221,14 +221,21 @@ func (e *Edit) Execute(ctx context.Context, toolCtx agent.ToolContext, args map[
 		// Every edit is matched against the original file content rather
 		// than the output of earlier edits, so each edit must match exactly
 		// once and edits must target disjoint regions.
+		// Validate every edit against the original content first and collect
+		// ALL failures before reporting: the file is left untouched until each
+		// edit matches exactly once, so a single call gives the agent the full
+		// picture of what needs fixing (no one-failure-per-call loop).
 		matched := make([]editMatch, 0, len(edits))
+		var validationErrors []string
 		for i, edit := range edits {
 			count := strings.Count(content, edit.OldText)
 			if count == 0 {
-				return agent.ToolResult{}, editNotFoundError(path, i, len(edits), content, edit.OldText)
+				validationErrors = append(validationErrors, editNotFoundError(path, i, len(edits), content, edit.OldText).Error())
+				continue
 			}
 			if count > 1 {
-				return agent.ToolResult{}, editAmbiguousError(path, i, len(edits), count)
+				validationErrors = append(validationErrors, editAmbiguousError(path, i, len(edits), count).Error())
+				continue
 			}
 			matched = append(matched, editMatch{
 				editIndex: i,
@@ -237,6 +244,10 @@ func (e *Edit) Execute(ctx context.Context, toolCtx agent.ToolContext, args map[
 				newText:   edit.NewText,
 			})
 			replacements++
+		}
+
+		if len(validationErrors) > 0 {
+			return agent.ToolResult{}, fmt.Errorf("validation failed for %d of %d edits (file unchanged):\n- %s", len(validationErrors), len(edits), strings.Join(validationErrors, "\n- "))
 		}
 
 		slices.SortFunc(matched, func(a, b editMatch) int { return cmp.Compare(a.offset, b.offset) })

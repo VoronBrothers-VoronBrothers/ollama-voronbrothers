@@ -22,7 +22,8 @@ func (SearchFiles) Name() string { return "search_files" }
 
 func (SearchFiles) Description() string {
 	return "Fast text search across files using ripgrep. Returns matching lines with file paths and line numbers. " +
-		"Excellent for searching code (Go, Python, etc.), configs and documentation."
+		"Excellent for searching code (Go, Python, etc.), configs and documentation. " +
+		"Results are capped by limit (default 25) with a truncation notice; set files_only=true to get just the list of matching files."
 }
 
 func (SearchFiles) Schema() api.ToolFunction {
@@ -38,6 +39,14 @@ func (SearchFiles) Schema() api.ToolFunction {
 	props.Set("glob", api.ToolProperty{
 		Type:        api.PropertyType{"string"},
 		Description: "Optional glob pattern to filter files (e.g. '*.go', '*.py', '*.md').",
+	})
+	props.Set("limit", api.ToolProperty{
+		Type:        api.PropertyType{"integer"},
+		Description: "Maximum number of matching lines to return. Default 25.",
+	})
+	props.Set("files_only", api.ToolProperty{
+		Type:        api.PropertyType{"boolean"},
+		Description: "Return only the list of files with matches (no line content), like rg -l.",
 	})
 	return api.ToolFunction{
 		Name:        "search_files",
@@ -59,19 +68,47 @@ func (SearchFiles) Execute(_ context.Context, _ agent.ToolContext, args map[stri
 	path, _ := args["path"].(string)
 	glob, _ := args["glob"].(string)
 
-	return searchFiles(pattern, path, glob)
+	limit := defaultSearchLimit
+	if v, ok, err := intReadArg(args, "limit"); err != nil {
+		return agent.ToolResult{Content: fmt.Sprintf("Error: %v", err)}, nil
+	} else if ok && v > 0 {
+		limit = v
+	}
+	filesOnly := false
+	if v, ok := args["files_only"].(bool); ok {
+		filesOnly = v
+	}
+
+	return searchFiles(pattern, path, glob, limit, filesOnly)
 }
 
-func searchFiles(pattern, path, glob string) (agent.ToolResult, error) {
+type rgMatch struct {
+	path   string
+	lineNo int
+	text   string
+}
+
+const defaultSearchLimit = 25
+
+// maxCountPerFile caps per-file matches for rg; enough to get a reliable total
+// while keeping memory bounded.
+const maxCountPerFile = 100
+
+func searchFiles(pattern, path, glob string, limit int, filesOnly bool) (agent.ToolResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 
-	cmdArgs := []string{"--json", "--max-count=40", "-e", pattern}
+	cmdArgs := []string{"-e", pattern}
 	if path != "" {
 		cmdArgs = append(cmdArgs, path)
 	}
 	if glob != "" {
 		cmdArgs = append(cmdArgs, "--glob", glob)
+	}
+	if filesOnly {
+		cmdArgs = append([]string{"-l"}, cmdArgs...)
+	} else {
+		cmdArgs = append([]string{"--json", fmt.Sprintf("--max-count=%d", maxCountPerFile)}, cmdArgs...)
 	}
 
 	cmd := exec.CommandContext(ctx, "rg", cmdArgs...)
@@ -94,24 +131,41 @@ func searchFiles(pattern, path, glob string) (agent.ToolResult, error) {
 		return agent.ToolResult{Content: fmt.Sprintf("No matches found for: %s", pattern)}, nil
 	}
 
-	result := parseRgJSON(stdout.Bytes())
-	return agent.ToolResult{Content: result}, nil
+	if filesOnly {
+		return agent.ToolResult{Content: renderFileList(stdout.Bytes(), limit)}, nil
+	}
+
+	matches := parseRgMatches(stdout.Bytes())
+	return agent.ToolResult{Content: renderMatches(matches, limit)}, nil
 }
 
-// parseRgJSON превращает JSON-вывод rg в удобный для модели текст.
-func parseRgJSON(data []byte) string {
+// renderFileList превращает список файлов из `rg -l` в вывод с лимитом.
+func renderFileList(data []byte, limit int) string {
 	var buf bytes.Buffer
-	buf.WriteString("=== Search results ===\n\n")
+	buf.WriteString("=== Files with matches ===\n")
+	files := 0
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		files++
+		if files > limit {
+			buf.WriteString("… and more files (limited)\n")
+			break
+		}
+		buf.WriteString(line + "\n")
+	}
+	return buf.String()
+}
 
-	lines := bytes.Split(data, []byte{'\n'})
-	count := 0
-	maxResults := 25
-
-	for _, line := range lines {
+// parseRgMatches превращает JSON-вывод rg в список совпадений.
+func parseRgMatches(data []byte) []rgMatch {
+	var matches []rgMatch
+	for _, line := range bytes.Split(data, []byte{'\n'}) {
 		if len(line) == 0 {
 			continue
 		}
-
 		var entry struct {
 			Type string `json:"type"`
 			Data struct {
@@ -120,29 +174,39 @@ func parseRgJSON(data []byte) string {
 				Lines      struct{ Text string } `json:"lines"`
 			} `json:"data"`
 		}
-
 		if err := json.Unmarshal(line, &entry); err != nil {
 			continue
 		}
-
 		if entry.Type == "match" && entry.Data.Path.Text != "" {
-			count++
-			fmt.Fprintf(&buf, "%s:%d: %s\n",
-				entry.Data.Path.Text,
-				entry.Data.LineNumber,
-				strings.TrimSpace(entry.Data.Lines.Text))
-
-			if count >= maxResults {
-				buf.WriteString("\n... and more results (limited to 25)")
-				break
-			}
+			matches = append(matches, rgMatch{
+			path:   entry.Data.Path.Text,
+			lineNo: entry.Data.LineNumber,
+			text:   strings.TrimSpace(entry.Data.Lines.Text),
+		})
 		}
 	}
+	return matches
+}
 
-	if count == 0 {
+// renderMatches рендерит совпадения с лимитом и указанием на обрезание.
+func renderMatches(matches []rgMatch, limit int) string {
+	if len(matches) == 0 {
 		return "No matches found."
 	}
-
-	buf.WriteString(fmt.Sprintf("\n\nFound %d matches.", count))
+	var buf bytes.Buffer
+	buf.WriteString("=== Search results ===\n\n")
+	total := len(matches)
+	shown := total
+	if shown > limit {
+		shown = limit
+	}
+	for _, m := range matches[:shown] {
+		fmt.Fprintf(&buf, "%s:%d: %s\n", m.path, m.lineNo, m.text)
+	}
+	if total > shown {
+		buf.WriteString(fmt.Sprintf("\n… +%d more matches (showing first %d). Refine the query, narrow the path, or use bash grep for a full list.", total-shown, shown))
+	} else {
+		buf.WriteString(fmt.Sprintf("\n\nFound %d matches.", total))
+	}
 	return buf.String()
 }

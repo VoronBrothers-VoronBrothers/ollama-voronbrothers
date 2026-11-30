@@ -183,6 +183,40 @@ func TestEditMultipleEditsAmbiguousIndexed(t *testing.T) {
 	}
 }
 
+func TestEditReportsAllFailingEditsAtOnce(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "note.txt")
+	if err := os.WriteFile(path, []byte("hello world\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := (&Edit{}).Execute(context.Background(), agent.ToolContext{WorkingDir: dir}, map[string]any{
+		"path": "note.txt",
+		"edits": []any{
+			map[string]any{"old_text": "missing-one", "new_text": "x"},
+			map[string]any{"old_text": "hello", "new_text": "hi"},
+			map[string]any{"old_text": "missing-two", "new_text": "y"},
+		},
+	})
+	if err == nil {
+		t.Fatal("expected validation failure")
+	}
+	msg := err.Error()
+	for _, want := range []string{"edits[0]", "edits[2]", "file unchanged"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("err missing %q: %v", want, err)
+		}
+	}
+
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(content) != "hello world\n" {
+		t.Fatalf("file must stay unchanged on validation failure, got %q", content)
+	}
+}
+
 func TestEditRejectsEmptyEdits(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "note.txt")
