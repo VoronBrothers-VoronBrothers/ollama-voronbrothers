@@ -217,6 +217,79 @@ func TestEditReportsAllFailingEditsAtOnce(t *testing.T) {
 	}
 }
 
+func TestEditDryRunDoesNotWrite(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "note.txt")
+	if err := os.WriteFile(path, []byte("hello\nworld\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := (&Edit{}).Execute(context.Background(), agent.ToolContext{WorkingDir: dir}, map[string]any{
+		"path":     "note.txt",
+		"edits":    []any{map[string]any{"old_text": "world", "new_text": "earth"}},
+		"dry_run":  true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Dry run OK", "file unchanged", "lines 2–2"} {
+		if !strings.Contains(result.Content, want) {
+			t.Fatalf("result = %q (want %q)", result.Content, want)
+		}
+	}
+
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(content) != "hello\nworld\n" {
+		t.Fatalf("dry run must not modify file, got %q", content)
+	}
+}
+
+func TestEditDryRunReplaceAll(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "note.txt")
+	if err := os.WriteFile(path, []byte("same same\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := (&Edit{}).Execute(context.Background(), agent.ToolContext{WorkingDir: dir}, map[string]any{
+		"path":        "note.txt",
+		"edits":       []any{map[string]any{"old_text": "same", "new_text": "dup"}},
+		"replace_all": true,
+		"dry_run":     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Dry run OK", "2 replacement(s)"} {
+		if !strings.Contains(result.Content, want) {
+			t.Fatalf("result = %q (want %q)", result.Content, want)
+		}
+	}
+}
+
+func TestEditDryRunReportsValidationFailures(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "note.txt")
+	if err := os.WriteFile(path, []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := (&Edit{}).Execute(context.Background(), agent.ToolContext{WorkingDir: dir}, map[string]any{
+		"path":    "note.txt",
+		"edits":   []any{map[string]any{"old_text": "missing", "new_text": "x"}},
+		"dry_run": true,
+	})
+	if err == nil {
+		t.Fatal("expected validation failure")
+	}
+	if !strings.Contains(err.Error(), "not found") || !strings.Contains(err.Error(), "file unchanged") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
 func TestEditRejectsEmptyEdits(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "note.txt")

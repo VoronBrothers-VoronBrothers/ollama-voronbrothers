@@ -44,6 +44,10 @@ func (SearchFiles) Schema() api.ToolFunction {
 		Type:        api.PropertyType{"integer"},
 		Description: "Maximum number of matching lines to return. Default 25.",
 	})
+	props.Set("offset", api.ToolProperty{
+		Type:        api.PropertyType{"integer"},
+		Description: "Skip the first N matches (for paging together with limit).",
+	})
 	props.Set("files_only", api.ToolProperty{
 		Type:        api.PropertyType{"boolean"},
 		Description: "Return only the list of files with matches (no line content), like rg -l.",
@@ -69,17 +73,23 @@ func (SearchFiles) Execute(_ context.Context, _ agent.ToolContext, args map[stri
 	glob, _ := args["glob"].(string)
 
 	limit := defaultSearchLimit
+	offset := 0
 	if v, ok, err := intReadArg(args, "limit"); err != nil {
 		return agent.ToolResult{Content: fmt.Sprintf("Error: %v", err)}, nil
 	} else if ok && v > 0 {
 		limit = v
+	}
+	if v, ok, err := intReadArg(args, "offset"); err != nil {
+		return agent.ToolResult{Content: fmt.Sprintf("Error: %v", err)}, nil
+	} else if ok && v >= 0 {
+		offset = v
 	}
 	filesOnly := false
 	if v, ok := args["files_only"].(bool); ok {
 		filesOnly = v
 	}
 
-	return searchFiles(pattern, path, glob, limit, filesOnly)
+	return searchFiles(pattern, path, glob, limit, offset, filesOnly)
 }
 
 type rgMatch struct {
@@ -94,7 +104,7 @@ const defaultSearchLimit = 25
 // while keeping memory bounded.
 const maxCountPerFile = 100
 
-func searchFiles(pattern, path, glob string, limit int, filesOnly bool) (agent.ToolResult, error) {
+func searchFiles(pattern, path, glob string, limit, offset int, filesOnly bool) (agent.ToolResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 
@@ -132,15 +142,15 @@ func searchFiles(pattern, path, glob string, limit int, filesOnly bool) (agent.T
 	}
 
 	if filesOnly {
-		return agent.ToolResult{Content: renderFileList(stdout.Bytes(), limit)}, nil
+		return agent.ToolResult{Content: renderFileList(stdout.Bytes(), limit, offset)}, nil
 	}
 
 	matches := parseRgMatches(stdout.Bytes())
-	return agent.ToolResult{Content: renderMatches(matches, limit)}, nil
+	return agent.ToolResult{Content: renderMatches(matches, limit, offset)}, nil
 }
 
-// renderFileList превращает список файлов из `rg -l` в вывод с лимитом.
-func renderFileList(data []byte, limit int) string {
+// renderFileList превращает список файлов из `rg -l` в вывод с лимитом и offset.
+func renderFileList(data []byte, limit, offset int) string {
 	var buf bytes.Buffer
 	buf.WriteString("=== Files with matches ===\n")
 	files := 0
@@ -150,11 +160,16 @@ func renderFileList(data []byte, limit int) string {
 			continue
 		}
 		files++
-		if files > limit {
-			buf.WriteString("… and more files (limited)\n")
-			break
+		if files <= offset || files > limit+offset {
+			if files == offset+1 && limit > 0 {
+				buf.WriteString("… and more files (limited)\n")
+			}
+			continue
 		}
 		buf.WriteString(line + "\n")
+	}
+	if files > limit+offset {
+		buf.WriteString(fmt.Sprintf("(+%d more files, increase limit/offset)\n", files-limit-offset))
 	}
 	return buf.String()
 }
@@ -188,23 +203,37 @@ func parseRgMatches(data []byte) []rgMatch {
 	return matches
 }
 
-// renderMatches рендерит совпадения с лимитом и указанием на обрезание.
-func renderMatches(matches []rgMatch, limit int) string {
-	if len(matches) == 0 {
+// renderMatches рендерит совпадения с лимитом, offset и указанием на обрезание.
+func renderMatches(matches []rgMatch, limit, offset int) string {
+	total := len(matches)
+	if total == 0 {
 		return "No matches found."
 	}
+	start := offset
+	if start >= total {
+		return fmt.Sprintf("No matches at offset %d (only %d match(es) found in total).", offset, total)
+	}
+	end := start + limit
+	extra := 0
+	if end > total {
+		end = total
+	} else {
+		extra = total - end
+	}
+
 	var buf bytes.Buffer
 	buf.WriteString("=== Search results ===\n\n")
-	total := len(matches)
-	shown := total
-	if shown > limit {
-		shown = limit
-	}
-	for _, m := range matches[:shown] {
+	for _, m := range matches[start:end] {
 		fmt.Fprintf(&buf, "%s:%d: %s\n", m.path, m.lineNo, m.text)
 	}
-	if total > shown {
-		buf.WriteString(fmt.Sprintf("\n… +%d more matches (showing first %d). Refine the query, narrow the path, or use bash grep for a full list.", total-shown, shown))
+	if offset > 0 || extra > 0 {
+		buf.WriteString(fmt.Sprintf("\nShowing matches %d–%d of %d%s.", start+1, end, total,
+		func() string {
+			if extra > 0 {
+				return fmt.Sprintf(" (+%d more — increase limit/offset)", extra)
+			}
+			return ""
+		}()))
 	} else {
 		buf.WriteString(fmt.Sprintf("\n\nFound %d matches.", total))
 	}

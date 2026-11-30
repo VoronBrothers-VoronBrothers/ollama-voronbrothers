@@ -115,7 +115,7 @@ func (e *Edit) Name() string {
 }
 
 func (e *Edit) Description() string {
-	return "Edit a file by exact-text replacement. If any edit in the batch fails, ALL failing old_texts are listed together and the file is left unchanged."
+	return "Edit a file by exact-text replacement. If any edit in the batch fails, ALL failing old_texts are listed together and the file is left unchanged. Use dry_run to validate without writing."
 }
 
 func (e *Edit) Schema() api.ToolFunction {
@@ -147,6 +147,10 @@ func (e *Edit) Schema() api.ToolFunction {
 		Type:        api.PropertyType{"boolean"},
 		Description: "Replace every occurrence (single edit only).",
 	})
+	props.Set("dry_run", api.ToolProperty{
+		Type:        api.PropertyType{"boolean"},
+		Description: "Validate the edits and show where they would apply without modifying the file.",
+	})
 	return api.ToolFunction{
 		Name:        e.Name(),
 		Description: e.Description(),
@@ -172,6 +176,11 @@ func (e *Edit) Execute(ctx context.Context, toolCtx agent.ToolContext, args map[
 	edits, replaceAll, err := parseEditArgs(args)
 	if err != nil {
 		return agent.ToolResult{}, err
+	}
+
+	dryRun := false
+	if v, ok := args["dry_run"].(bool); ok {
+		dryRun = v
 	}
 
 	absPath, err := normalizeToolPath(toolCtx.WorkingDir, path)
@@ -210,6 +219,7 @@ func (e *Edit) Execute(ctx context.Context, toolCtx agent.ToolContext, args map[
 
 	var updated string
 	replacements := 0
+	var matched []editMatch
 	if replaceAll {
 		matches := strings.Count(content, edits[0].OldText)
 		if matches == 0 {
@@ -225,7 +235,7 @@ func (e *Edit) Execute(ctx context.Context, toolCtx agent.ToolContext, args map[
 		// ALL failures before reporting: the file is left untouched until each
 		// edit matches exactly once, so a single call gives the agent the full
 		// picture of what needs fixing (no one-failure-per-call loop).
-		matched := make([]editMatch, 0, len(edits))
+		matched = make([]editMatch, 0, len(edits))
 		var validationErrors []string
 		for i, edit := range edits {
 			count := strings.Count(content, edit.OldText)
@@ -271,6 +281,18 @@ func (e *Edit) Execute(ctx context.Context, toolCtx agent.ToolContext, args map[
 	}
 	if len(updated) > maxReadBytes {
 		return agent.ToolResult{}, fmt.Errorf("edited content is too large (%d bytes)", len(updated))
+	}
+
+	if dryRun {
+		var parts []string
+		if replaceAll {
+			parts = append(parts, fmt.Sprintf("replace_all would apply %d replacement(s)", replacements))
+		} else {
+			for _, m := range matched {
+				parts = append(parts, fmt.Sprintf("edits[%d] at lines %d–%d", m.editIndex, lineAt(content, m.offset), lineAt(content, m.offset+m.length)))
+			}
+		}
+		return agent.ToolResult{Content: fmt.Sprintf("Dry run OK for %s (file unchanged): %s.", path, strings.Join(parts, "; "))}, nil
 	}
 
 	if err := writeFileAtomic(absPath, []byte(updated), info.Mode().Perm()); err != nil {
@@ -569,6 +591,10 @@ func levDistance(a, b string, limit int, budget int, ops *int) int {
 }
 
 // truncRunes limits s to n code points, appending an ellipsis when truncated.
+func lineAt(content string, offset int) int {
+	return strings.Count(content[:offset], "\n") + 1
+}
+
 func truncRunes(s string, n int) string {
 	r := []rune(s)
 	if len(r) <= n {
