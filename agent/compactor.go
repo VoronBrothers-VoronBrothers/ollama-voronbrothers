@@ -24,15 +24,15 @@ const (
 	defaultCompactionContextWindowTokens = 32768
 	defaultCompactionKeepUserTurns       = 3
 	defaultCompactionThreshold           = 0.85 // < 32k context
-	highCtxCompactionThreshold          = 0.90 // 32k–50k context
-	midCtxCompactionThreshold           = 0.93 // 50k–80k context
+	highCtxCompactionThreshold           = 0.90 // 32k–50k context
+	midCtxCompactionThreshold            = 0.93 // 50k–80k context
 	maxCtxCompactionThreshold            = 0.95 // > 80k context
 
-	highCtxBoundaryTokens     = 32768  // at/above this: highCtx threshold (32k–50k)
-	midCtxBoundaryTokens      = 51200  // at/above this: midCtx threshold (50k–80k)
-	maxCtxBoundaryTokens      = 81920  // above this: max threshold (> 80k)
+	highCtxBoundaryTokens = 32768 // at/above this: highCtx threshold (32k–50k)
+	midCtxBoundaryTokens  = 51200 // at/above this: midCtx threshold (50k–80k)
+	maxCtxBoundaryTokens  = 81920 // above this: max threshold (> 80k)
 
-	compactOnlySummaryContextTokens      = 16000
+	compactOnlySummaryContextTokens = 16000
 
 	maxCompactionSummaryRunes = 16 * 1024
 

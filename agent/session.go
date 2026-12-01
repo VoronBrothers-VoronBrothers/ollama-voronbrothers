@@ -33,8 +33,8 @@ type Session struct {
 	WorkingDir       string
 	Compactor        Compactor
 
-dialogMu     sync.Mutex
-	dialogLog    *dialogLogger // continuous JSONL log of every message (debug-dialog feature)
+	dialogMu  sync.Mutex
+	dialogLog *dialogLogger // continuous JSONL log of every message (debug-dialog feature)
 }
 
 type RunOptions struct {
