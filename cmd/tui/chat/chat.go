@@ -94,8 +94,9 @@ type Result struct {
 	Messages []api.Message
 }
 
-//nolint:containedctx // chatModel is a Bubble Tea session model; the context is the run-scoped cancellation root.
 // Ping-Pong: независимый от heartbeat канал.
+//
+//nolint:containedctx // chatModel is a Bubble Tea session model; the context is the run-scoped cancellation root.
 const (
 	pingPongInterval = 240 * time.Second
 	pingPongTotal    = 10
@@ -185,9 +186,9 @@ type chatModel struct {
 	initialAutoSend    bool // one-shot: reset to default after InitialPrompt fires
 	heartbeatMsg       string
 	heartbeatInterval  time.Duration
-	heartbeatCount     int // HBCOUNT-DEFAULT: лимит сообщений (0=безлимит)
-	pingPongActive   bool  // /ping-pong: независимый канал, не трогает heartbeat
-	pingPongCount    int   // сколько pings осталось отправить (старт = pingPongTotal)
+	heartbeatCount     int  // HBCOUNT-DEFAULT: лимит сообщений (0=безлимит)
+	pingPongActive     bool // /ping-pong: независимый канал, не трогает heartbeat
+	pingPongCount      int  // сколько pings осталось отправить (старт = pingPongTotal)
 	err                error
 }
 

@@ -465,8 +465,8 @@ func fetchMemoryUsage(ctx context.Context, client *api.Client, model string) (si
 	resp, err := client.ListRunning(ctx)
 	if err != nil {
 		var debug string
-	debug = envconfig.Var("OLLAMA_DEBUG")
-	if debug != "" {
+		debug = envconfig.Var("OLLAMA_DEBUG")
+		if debug != "" {
 			fmt.Fprintf(os.Stderr, "WARNING: Could not fetch memory usage: %v\n", err)
 		}
 		return 0, 0

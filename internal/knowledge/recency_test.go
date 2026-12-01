@@ -14,7 +14,7 @@ func TestRecencySortKey(t *testing.T) {
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	bm25 := -5.0
 
-	fresh   := recencySortKey(bm25, now.Add(-time.Hour), now)
+	fresh := recencySortKey(bm25, now.Add(-time.Hour), now)
 	halfLife := recencySortKey(bm25, now.Add(-RecencyHalfLife), now) // age == half life → boost/2
 	ancient := recencySortKey(bm25, now.Add(-10*365*24*time.Hour), now)
 	unknown := recencySortKey(bm25, time.Time{}, now)
@@ -50,7 +50,7 @@ func TestSearchRecencyPrefersNewerFile(t *testing.T) {
 
 	now := time.Now()
 	_ = os.Chtimes(oldPath, now.Add(-400*24*time.Hour), now.Add(-400*24*time.Hour)) // ~13 months ago
-	_ = os.Chtimes(newPath, now.Add(-5*24*time.Hour), now.Add(-5*24*time.Hour))    // 5 days ago
+	_ = os.Chtimes(newPath, now.Add(-5*24*time.Hour), now.Add(-5*24*time.Hour))     // 5 days ago
 
 	if _, err := Index(dir); err != nil {
 		t.Fatalf("Index: %v", err)

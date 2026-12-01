@@ -448,9 +448,8 @@ var (
 
 	// Fallback extraction regexes run on the *transformed* XML, where tags look
 	// like <function name="x"> / <parameter name="y">. Values stay raw strings.
-	qwenFallbackNameRegex = regexp.MustCompile(`<function name="([^"]*)"`)
+	qwenFallbackNameRegex  = regexp.MustCompile(`<function name="([^"]*)"`)
 	qwenFallbackParamRegex = regexp.MustCompile(`(?s)<parameter name="([^"]*)">(.*?)</` + `parameter>`)
-
 )
 
 // extractQwenToolCall is a last-resort fallback that pulls the function name

@@ -110,7 +110,7 @@ func searchKnowledge(dir string, query string) (content string, note string, err
 	fileCache := map[string][]byte{}
 	for i := range results {
 		r := &results[i]
-		if kept>0 && r.Path == results[i-1].Path && r.Offset-results[i-1].Offset < 4000 {
+		if kept > 0 && r.Path == results[i-1].Path && r.Offset-results[i-1].Offset < 4000 {
 			hidden++
 			continue
 		}

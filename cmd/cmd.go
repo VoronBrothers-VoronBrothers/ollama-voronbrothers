@@ -2851,9 +2851,9 @@ func NewCLI() *cobra.Command {
 	showCmd.Flags().Bool("system", false, "Show system message of a model")
 	showCmd.Flags().BoolP("verbose", "v", false, "Show detailed model information")
 
-runCmd := &cobra.Command{
-		Use:   "run MODEL [PROMPT]",
-		Short: "Run a model (deprecated, use 'chat')",
+	runCmd := &cobra.Command{
+		Use:     "run MODEL [PROMPT]",
+		Short:   "Run a model (deprecated, use 'chat')",
 		Example: `  ollama run gemma4 "Why is the sky blue?"`,
 		Args:    cobra.MinimumNArgs(1),
 		RunE:    runDeprecatedHandler,
@@ -3061,7 +3061,7 @@ runCmd := &cobra.Command{
 	} {
 		switch cmd {
 		case runCmd:
-		appendEnvDocs(cmd, []envconfig.EnvVar{envVars["OLLAMA_EDITOR"], envVars["OLLAMA_HOST"], envVars["OLLAMA_NOHISTORY"]})
+			appendEnvDocs(cmd, []envconfig.EnvVar{envVars["OLLAMA_EDITOR"], envVars["OLLAMA_HOST"], envVars["OLLAMA_NOHISTORY"]})
 		case chatCmd:
 		case serveCmd:
 			appendEnvDocs(cmd, []envconfig.EnvVar{

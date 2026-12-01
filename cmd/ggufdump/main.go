@@ -30,12 +30,12 @@ func main() {
 			fmt.Printf("WARN: tensor %q has NumBytes=%d\n", t.Name, nb)
 		}
 	}
-	
+
 	fmt.Printf("OK: parsed %d tensors without error\n", count)
-	
+
 	// Show output.weight specifically
 	if ow := f.TensorInfo("output.weight"); ow.Name != "" {
-		fmt.Printf("output.weight: type=%s(%d), NumBytes=%.1f MB\n", 
+		fmt.Printf("output.weight: type=%s(%d), NumBytes=%.1f MB\n",
 			ow.Type.String(), uint32(ow.Type), float64(ow.NumBytes())/1024/1024)
 	}
 }

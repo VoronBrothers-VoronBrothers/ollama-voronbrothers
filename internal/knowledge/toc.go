@@ -9,8 +9,8 @@ import (
 // is a run of 3+ dot characters followed by optional whitespace and a page
 // number at the end of line. This covers typical pdftotext output like:
 //
-//	1. Краткая информация ............ 12
-//	Термины и определения ............. 8
+//  1. Краткая информация ............ 12
+//     Термины и определения ............. 8
 //
 // We require 3 dots to avoid false positives on ellipses in prose (which are
 // usually at most 2 dots or surrounded by spaces differently).
@@ -28,7 +28,7 @@ func stripTOC(text string) string {
 	lines := strings.Split(text, "\n")
 
 	const minTocEntries = 5 // minimum matching lines in a window to call it TOC
-	const maxWindow = 40   // search within at most this many consecutive lines
+	const maxWindow = 40    // search within at most this many consecutive lines
 
 	n := len(lines)
 	if n < minTocEntries {

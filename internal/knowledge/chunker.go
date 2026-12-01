@@ -21,7 +21,7 @@ const (
 // Chunk is one searchable piece of a knowledge base file.
 type Chunk struct {
 	Path    string `json:"path"`
-	Offset  int    `json:"offset"` // byte offset in the file, for citation
+	Offset  int    `json:"offset"`            // byte offset in the file, for citation
 	Heading string `json:"heading,omitempty"` // nearest preceding markdown heading
 	Content string `json:"content"`
 }
@@ -56,13 +56,12 @@ func chunkText(text string, target int) []Chunk {
 		pendingWords = 0
 	}
 
-
 	for _, blk := range splitBlocks(text) {
 		for _, p := range cutLargeBlock(blk.text, target) {
 			if blk.head != "" {
 				pendingHead = blk.head
 			}
-		w := wordCount(p.text)
+			w := wordCount(p.text)
 			if len(pending) > 0 && pendingWords+w > target {
 				flush()
 			}
@@ -81,9 +80,9 @@ func chunkText(text string, target int) []Chunk {
 }
 
 type blockPiece struct {
-	text    string
-	head    string // nearest preceding markdown heading line (may be empty)
-	start   int    // byte offset within the block, not the document
+	text  string
+	head  string // nearest preceding markdown heading line (may be empty)
+	start int    // byte offset within the block, not the document
 }
 
 // splitBlocks splits text on blank lines; a markdown heading line starts its

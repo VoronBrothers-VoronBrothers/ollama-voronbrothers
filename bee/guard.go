@@ -27,7 +27,7 @@ var suicidalPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`\bkill\s+(-\w+\s+)*0\b`),  // kill [sig] 0 — вся группа
 	regexp.MustCompile(`\bkill\s+(-\w+\s+)*-1\b`), // kill -1 — все процессы юзера
 	regexp.MustCompile(`\bkillall\b[^\n|;&]*\bbash`),
-	regexp.MustCompile(`\bkillall\b[^\n|;&]*\bbe[e]`),  // killall bee / beex (escape self-match)
+	regexp.MustCompile(`\bkillall\b[^\n|;&]*\bbe[e]`),       // killall bee / beex (escape self-match)
 	regexp.MustCompile(`\bpkill\s+(?:-\w+\s+)*[-x]?\s*bee`), // pkill -f/-x bee
 }
 
@@ -49,7 +49,7 @@ func rejectSuicidalCommand(command string) error {
 			// Ловим как литерал имени сессии, так и shell-переменную $BEE_SESSION.
 			if strings.Contains(flat, sub) &&
 				(strings.Contains(flat, self) ||
-				strings.Contains(flat, "bee_session")) {
+					strings.Contains(flat, "bee_session")) {
 				return fmt.Errorf("refusing to run: `tmux %s` targets your own session — the agent would kill itself. Kill a different session or don't kill tmux objects.", sub)
 			}
 		}

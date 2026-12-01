@@ -185,7 +185,7 @@ func parseRgMatches(data []byte) []rgMatch {
 			Type string `json:"type"`
 			Data struct {
 				Path       struct{ Text string } `json:"path"`
-				LineNumber int                    `json:"line_number"`
+				LineNumber int                   `json:"line_number"`
 				Lines      struct{ Text string } `json:"lines"`
 			} `json:"data"`
 		}
@@ -194,10 +194,10 @@ func parseRgMatches(data []byte) []rgMatch {
 		}
 		if entry.Type == "match" && entry.Data.Path.Text != "" {
 			matches = append(matches, rgMatch{
-			path:   entry.Data.Path.Text,
-			lineNo: entry.Data.LineNumber,
-			text:   strings.TrimSpace(entry.Data.Lines.Text),
-		})
+				path:   entry.Data.Path.Text,
+				lineNo: entry.Data.LineNumber,
+				text:   strings.TrimSpace(entry.Data.Lines.Text),
+			})
 		}
 	}
 	return matches
@@ -228,12 +228,12 @@ func renderMatches(matches []rgMatch, limit, offset int) string {
 	}
 	if offset > 0 || extra > 0 {
 		buf.WriteString(fmt.Sprintf("\nShowing matches %d–%d of %d%s.", start+1, end, total,
-		func() string {
-			if extra > 0 {
-				return fmt.Sprintf(" (+%d more — increase limit/offset)", extra)
-			}
-			return ""
-		}()))
+			func() string {
+				if extra > 0 {
+					return fmt.Sprintf(" (+%d more — increase limit/offset)", extra)
+				}
+				return ""
+			}()))
 	} else {
 		buf.WriteString(fmt.Sprintf("\n\nFound %d matches.", total))
 	}

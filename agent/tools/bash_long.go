@@ -124,7 +124,7 @@ func formatDuration(d time.Duration) string {
 		return fmt.Sprintf("%dms", int64(d/time.Microsecond)/1000)
 	}
 	m := int64(d / time.Minute)
-	s := float64((d % time.Minute) / time.Millisecond) / 1000.0
+	s := float64((d%time.Minute)/time.Millisecond) / 1000.0
 	if m == 0 {
 		return fmt.Sprintf("%.1fs", s)
 	}

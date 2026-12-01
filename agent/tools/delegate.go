@@ -161,8 +161,12 @@ func (d *Delegate) spawn(cwd, task, model, id string) (agent.ToolResult, error) 
 		model = envconfig.BeeBrain()
 	}
 	// Fail fast: don't spawn a doomed session if the model doesn't exist.
-	if err := validateSpawnModel(model); err != nil {
-		return agent.ToolResult{Content: "Error: " + err.Error()}, nil
+	// BEE_AGENT_CMD replaces the whole brain command line (and may ignore the
+	// model entirely, e.g. in tests), so the model guard does not apply there.
+	if strings.TrimSpace(os.Getenv("BEE_AGENT_CMD")) == "" {
+		if err := validateSpawnModel(model); err != nil {
+			return agent.ToolResult{Content: "Error: " + err.Error()}, nil
+		}
 	}
 	if cwd == "" {
 		cwd = "."

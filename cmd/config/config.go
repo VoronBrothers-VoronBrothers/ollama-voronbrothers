@@ -318,7 +318,7 @@ func SetDefaultThinkLevel(level string) error {
 }
 
 // PredsaveCompactionEnabled reports whether the dialog JSON auto-save before
- // compaction is enabled. Unset (legacy config) means ON.
+// compaction is enabled. Unset (legacy config) means ON.
 func PredsaveCompactionEnabled() bool {
 	cfg, err := load()
 	if err != nil {
