@@ -595,7 +595,7 @@ func (s *Session) executeToolCalls(ctx context.Context, runID string, opts RunOp
 			return toolBatchResult{}, err
 		}
 
-		result, err := s.Tools.Execute(ctx, ToolContext{WorkingDir: plan.workingDir}, call)
+		result, err := s.Tools.Execute(ctx, ToolContext{WorkingDir: plan.workingDir, Model: opts.Model}, call)
 		if err != nil {
 			rawContent := fmt.Sprintf("Error: %v", err)
 			msg := s.toolMessageForContext(toolName, call.ID, rawContent, opts, historyTokens+batchTokens)

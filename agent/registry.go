@@ -10,6 +10,9 @@ import (
 
 type ToolContext struct {
 	WorkingDir string
+	// Model is the model driving the session, used for diagnostics (tool
+	// metrics) so failures can be attributed to a specific model.
+	Model string
 }
 
 type ToolResult struct {

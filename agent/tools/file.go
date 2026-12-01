@@ -186,15 +186,32 @@ func (e *Edit) RequiresApproval(map[string]any) bool {
 }
 
 func (e *Edit) Execute(ctx context.Context, toolCtx agent.ToolContext, args map[string]any) (agent.ToolResult, error) {
+	result, err := e.execute(ctx, toolCtx, args)
+	return result, err
+}
+
+func (e *Edit) execute(ctx context.Context, toolCtx agent.ToolContext, args map[string]any) (result agent.ToolResult, err error) {
 	// TODO: use shared agent.RequiredStringArg / agent.OptionalBoolArg for args (see agent package cleanup plan).
-	path, ok := args["path"].(string)
-	if !ok || strings.TrimSpace(path) == "" {
-		return agent.ToolResult{}, fmt.Errorf("path parameter is required")
+	path, _ := args["path"].(string)
+	var stats editRunStats
+	defer func() {
+		dryRun, _ := args["dry_run"].(bool)
+		recordEditMetric(toolCtx, path, stats, dryRun, err)
+	}()
+
+	if strings.TrimSpace(path) == "" {
+		return agent.ToolResult{}, withCode(editCodePathRequired, fmt.Errorf("path parameter is required"))
 	}
 
 	edits, replaceAll, err := parseEditArgs(args)
 	if err != nil {
 		return agent.ToolResult{}, err
+	}
+	stats.edits = len(edits)
+	for _, edit := range edits {
+		if edit.Mode != editModeReplace {
+			stats.inserts++
+		}
 	}
 
 	dryRun := false
@@ -210,26 +227,26 @@ func (e *Edit) Execute(ctx context.Context, toolCtx agent.ToolContext, args map[
 
 	absPath, err := normalizeToolPath(toolCtx.WorkingDir, path)
 	if err != nil {
-		return agent.ToolResult{}, err
+		return agent.ToolResult{}, withCode(editCodeIO, err)
 	}
 
 	if err := rejectFinalSymlink(absPath); err != nil {
-		return agent.ToolResult{}, err
+		return agent.ToolResult{}, withCode(editCodeIO, err)
 	}
 
 	file, info, err := openRegularFile(absPath)
 	if err != nil {
-		return agent.ToolResult{}, err
+		return agent.ToolResult{}, withCode(editCodeIO, err)
 	}
 	if info.Size() > maxReadBytes {
 		file.Close()
-		return agent.ToolResult{}, fmt.Errorf("%s is too large to edit (%d bytes)", path, info.Size())
+		return agent.ToolResult{}, withCode(editCodeTooLarge, fmt.Errorf("%s is too large to edit (%d bytes)", path, info.Size()))
 	}
 
 	select {
 	case <-ctx.Done():
 		file.Close()
-		return agent.ToolResult{}, ctx.Err()
+		return agent.ToolResult{}, withCode(editCodeCanceled, ctx.Err())
 	default:
 	}
 
@@ -246,12 +263,14 @@ func (e *Edit) Execute(ctx context.Context, toolCtx agent.ToolContext, args map[
 	replacements := 0
 	var matched []editMatch
 	var validationErrors []string
+	var failureCodes []string
 	if replaceAll {
 		spans, _ := locateEditSpans(content, edits[0].OldText)
 		if len(spans) == 0 {
-			return agent.ToolResult{}, editNotFoundError(path, 0, 1, content, edits[0].OldText)
+			return agent.ToolResult{}, withCode(editCodeNotFound, editNotFoundError(path, 0, 1, content, edits[0].OldText))
 		}
 		replacements = len(spans)
+		stats.applied = len(spans)
 		matched = make([]editMatch, 0, len(spans))
 		for _, span := range spans {
 			matched = append(matched, editMatch{editIndex: 0, offset: span.offset, length: span.length, newText: edits[0].NewText})
@@ -269,10 +288,12 @@ func (e *Edit) Execute(ctx context.Context, toolCtx agent.ToolContext, args map[
 			offset, length, count, whitespace := locateEdit(content, edit.OldText)
 			if count == 0 {
 				validationErrors = append(validationErrors, editNotFoundError(path, i, len(edits), content, edit.OldText).Error())
+				failureCodes = append(failureCodes, editCodeNotFound)
 				continue
 			}
 			if count > 1 {
 				validationErrors = append(validationErrors, editAmbiguousError(path, i, len(edits), count, matchStartLines(content, edit.OldText), matchContexts(content, edit.OldText)).Error())
+				failureCodes = append(failureCodes, editCodeAmbiguous)
 				continue
 			}
 			offset, length, newText := applyInsertMode(content, offset, length, edit)
@@ -286,18 +307,20 @@ func (e *Edit) Execute(ctx context.Context, toolCtx agent.ToolContext, args map[
 			replacements++
 		}
 
+		stats.failed = len(validationErrors)
+		stats.code = primaryCode(failureCodes)
 		if len(validationErrors) > 0 && !applyPartial {
-			return agent.ToolResult{}, fmt.Errorf("validation failed for %d of %d edits (file unchanged):\n- %s\nUse on_error=\"apply\" to write the matching edits anyway, or fix old_text and retry.", len(validationErrors), len(edits), strings.Join(validationErrors, "\n- "))
+			return agent.ToolResult{}, withCode(primaryCode(failureCodes), fmt.Errorf("validation failed for %d of %d edits (file unchanged):\n- %s\nUse on_error=\"apply\" to write the matching edits anyway, or fix old_text and retry.", len(validationErrors), len(edits), strings.Join(validationErrors, "\n- ")))
 		}
 		if len(matched) == 0 {
-			return agent.ToolResult{}, fmt.Errorf("validation failed for %d of %d edits (file unchanged):\n- %s", len(validationErrors), len(edits), strings.Join(validationErrors, "\n- "))
+			return agent.ToolResult{}, withCode(primaryCode(failureCodes), fmt.Errorf("validation failed for %d of %d edits (file unchanged):\n- %s", len(validationErrors), len(edits), strings.Join(validationErrors, "\n- ")))
 		}
 
 		slices.SortFunc(matched, func(a, b editMatch) int { return cmp.Compare(a.offset, b.offset) })
 		for i := 1; i < len(matched); i++ {
 			prev, cur := matched[i-1], matched[i]
 			if prev.offset+prev.length > cur.offset {
-				return agent.ToolResult{}, fmt.Errorf("edits[%d] and edits[%d] overlap in %s; merge them into one edit or target disjoint text", prev.editIndex, cur.editIndex, path)
+				return agent.ToolResult{}, withCode(editCodeOverlap, fmt.Errorf("edits[%d] and edits[%d] overlap in %s; merge them into one edit or target disjoint text", prev.editIndex, cur.editIndex, path))
 			}
 		}
 	}
@@ -310,10 +333,10 @@ func (e *Edit) Execute(ctx context.Context, toolCtx agent.ToolContext, args map[
 	}
 
 	if updated == content {
-		return agent.ToolResult{}, fmt.Errorf("edit produced no changes in %s; replacement text is identical to the original", path)
+		return agent.ToolResult{}, withCode(editCodeNoChange, fmt.Errorf("edit produced no changes in %s; replacement text is identical to the original", path))
 	}
 	if len(updated) > maxReadBytes {
-		return agent.ToolResult{}, fmt.Errorf("edited content is too large (%d bytes)", len(updated))
+		return agent.ToolResult{}, withCode(editCodeTooLarge, fmt.Errorf("edited content is too large (%d bytes)", len(updated)))
 	}
 
 	if dryRun {
@@ -337,14 +360,18 @@ func (e *Edit) Execute(ctx context.Context, toolCtx agent.ToolContext, args map[
 	}
 
 	if err := writeFileAtomic(absPath, []byte(updated), info.Mode().Perm()); err != nil {
-		return agent.ToolResult{}, err
+		return agent.ToolResult{}, withCode(editCodeIO, err)
 	}
 
 	// Report what actually happened, including softened matches, inserted
 	// blocks and any failures that were skipped under on_error="apply".
+	if !replaceAll {
+		stats.applied = len(matched)
+	}
 	var notes []string
 	for _, m := range matched {
 		if m.whitespace {
+			stats.whitespace = true
 			notes = append(notes, fmt.Sprintf("edits[%d] matched after ignoring indentation/trailing whitespace (at line %d)", m.editIndex, lineAt(content, m.offset)))
 		}
 		if mode := edits[m.editIndex].Mode; mode != editModeReplace {
@@ -482,28 +509,28 @@ func parseEditArgs(args map[string]any) ([]editReplacement, bool, error) {
 	if oldText, ok := args["old_text"].(string); ok {
 		newText, ok := args["new_text"].(string)
 		if !ok {
-			return nil, false, fmt.Errorf("new_text parameter is required")
+			return nil, false, withCode(editCodeMissingOldText, fmt.Errorf("new_text parameter is required"))
 		}
 		mode, _ := editInsertMode(args)
 		edits = append(edits, editReplacement{OldText: oldText, NewText: newText, Mode: mode})
 	}
 
 	if len(edits) == 0 {
-		return nil, false, fmt.Errorf("edits parameter is required")
+		return nil, false, withCode(editCodeBadShape, fmt.Errorf("edits parameter is required"))
 	}
 	for i, edit := range edits {
 		if edit.OldText == "" {
 			if len(edits) == 1 {
-				return nil, false, fmt.Errorf("old_text parameter is required")
+				return nil, false, withCode(editCodeMissingOldText, fmt.Errorf("old_text parameter is required"))
 			}
-			return nil, false, fmt.Errorf("edits[%d].old_text must not be empty", i)
+			return nil, false, withCode(editCodeMissingOldText, fmt.Errorf("edits[%d].old_text must not be empty", i))
 		}
 	}
 	if replaceAll && len(edits) != 1 {
-		return nil, false, fmt.Errorf("replace_all only applies to a single edit")
+		return nil, false, withCode(editCodeConflict, fmt.Errorf("replace_all only applies to a single edit"))
 	}
 	if replaceAll && edits[0].Mode != editModeReplace {
-		return nil, false, fmt.Errorf("replace_all cannot be combined with %s; use separate edits", edits[0].Mode)
+		return nil, false, withCode(editCodeConflict, fmt.Errorf("replace_all cannot be combined with %s; use separate edits", edits[0].Mode))
 	}
 	return edits, replaceAll, nil
 }
@@ -512,7 +539,7 @@ func parseEditArray(raw any) ([]editReplacement, error) {
 	if s, ok := raw.(string); ok {
 		// Some models serialize array arguments as a JSON string.
 		if err := json.Unmarshal([]byte(s), &raw); err != nil {
-			return nil, fmt.Errorf("edits must be an array of {old_text, new_text} objects")
+			return nil, withCode(editCodeBadShape, fmt.Errorf("edits must be an array of {old_text, new_text} objects"))
 		}
 	}
 	// A single object is a common slip; treat it as a one-element array.
@@ -521,14 +548,14 @@ func parseEditArray(raw any) ([]editReplacement, error) {
 	}
 	items, ok := raw.([]any)
 	if !ok {
-		return nil, fmt.Errorf("edits must be an array of {old_text, new_text} objects, got %T", raw)
+		return nil, withCode(editCodeBadShape, fmt.Errorf("edits must be an array of {old_text, new_text} objects, got %T", raw))
 	}
 
 	edits := make([]editReplacement, 0, len(items))
 	for i, item := range items {
 		entry, ok := item.(map[string]any)
 		if !ok {
-			return nil, fmt.Errorf("edits[%d] must be an object with old_text and new_text", i)
+			return nil, withCode(editCodeBadShape, fmt.Errorf("edits[%d] must be an object with old_text and new_text", i))
 		}
 		oldText, oldOK := editTextArg(entry, "old_text", "oldText", "old_string", "oldString", "old", "find", "search")
 		newText, newOK := editTextArg(entry, "new_text", "newText", "new_string", "newString", "new", "replace", "replacement")
@@ -536,15 +563,15 @@ func parseEditArray(raw any) ([]editReplacement, error) {
 		// new_text is added next to it instead of replacing it.
 		mode, modeOK := editInsertMode(entry)
 		if modeOK && !newOK {
-			return nil, fmt.Errorf("edits[%d] has %s but no new_text (keys received: %s); new_text is the text to insert", i, mode, sortedKeys(entry))
+			return nil, withCode(editCodeBadShape, fmt.Errorf("edits[%d] has %s but no new_text (keys received: %s); new_text is the text to insert", i, mode, sortedKeys(entry)))
 		}
 		switch {
 		case !oldOK && newOK:
-			return nil, fmt.Errorf("edits[%d] has new_text but no old_text (keys received: %s); old_text is the existing file text being replaced — to insert, put a neighbouring existing line in old_text and the addition in new_text with \"insert_after\": \"insert_after\"", i, sortedKeys(entry))
+			return nil, withCode(editCodeMissingOldText, fmt.Errorf("edits[%d] has new_text but no old_text (keys received: %s); old_text is the existing file text being replaced — to insert, put a neighbouring existing line in old_text and the addition in new_text with \"insert_after\": \"insert_after\"", i, sortedKeys(entry)))
 		case oldOK && !newOK:
-			return nil, fmt.Errorf("edits[%d] has old_text but no new_text (keys received: %s); send \"new_text\": \"\" to delete the match", i, sortedKeys(entry))
+			return nil, withCode(editCodeBadShape, fmt.Errorf("edits[%d] has old_text but no new_text (keys received: %s); send \"new_text\": \"\" to delete the match", i, sortedKeys(entry)))
 		case !oldOK && !newOK:
-			return nil, fmt.Errorf("edits[%d] must be an object with old_text and new_text (keys received: %s)", i, sortedKeys(entry))
+			return nil, withCode(editCodeBadShape, fmt.Errorf("edits[%d] must be an object with old_text and new_text (keys received: %s)", i, sortedKeys(entry)))
 		}
 		edits = append(edits, editReplacement{OldText: oldText, NewText: newText, Mode: mode})
 	}
