@@ -73,6 +73,12 @@ type Compactor interface {
 	// context window (e.g. 0.8 means compact at 80% capacity).
 	Threshold() float64
 
+	// ThresholdForContext returns the effective threshold for a specific
+	// context window size, applying the adaptive tiers. Callers that size
+	// tool output against the compaction budget must use this, not Threshold:
+	// the base fraction is lower than the tier used by the auto trigger.
+	ThresholdForContext(contextWindow int) float64
+
 	// ShouldCompact reports whether a compaction should run and returns the
 	// trigger reason. An empty trigger means compaction is not needed.
 	ShouldCompact(req CompactionRequest) (trigger string, should bool)
@@ -205,24 +211,23 @@ func (c *SimpleCompactor) ContextWindowTokens(options map[string]any) int {
 // effectiveThreshold returns the compaction threshold, applying an adaptive
 // tier based on context window size when no explicit override is configured.
 func (c *SimpleCompactor) effectiveThreshold(contextWindow int) float64 {
-	if c.Options.Threshold > 0 {
-		return c.Options.Threshold // user override wins
+	return ResolveEffectiveThreshold(contextWindow, c.Options.Threshold)
+}
+
+// ThresholdForContext returns the effective threshold for the given context
+// window. Satisfies the Compactor interface.
+func (c *SimpleCompactor) ThresholdForContext(contextWindow int) float64 {
+	if c == nil {
+		return 0
 	}
-	switch {
-	case contextWindow > maxCtxBoundaryTokens:
-		return maxCtxCompactionThreshold
-	case contextWindow >= midCtxBoundaryTokens:
-		return midCtxCompactionThreshold
-	case contextWindow >= highCtxBoundaryTokens:
-		return highCtxCompactionThreshold
-	default:
-		return defaultCompactionThreshold
-	}
+	return c.effectiveThreshold(contextWindow)
 }
 
 // Threshold returns the base compaction threshold fraction. Note: the actual
 // effective threshold may be higher for large context windows
-// (see effectiveThreshold). Satisfies the Compactor interface.
+// (see ResolveEffectiveThreshold). Callers that need to agree with the auto
+// trigger must use ThresholdForContext / ResolveEffectiveThreshold instead.
+// Satisfies the Compactor interface.
 func (c *SimpleCompactor) Threshold() float64 {
 	if c == nil {
 		return 0
@@ -276,6 +281,28 @@ func ResolveCompactionThreshold(configured float64) float64 {
 		return configured
 	}
 	return defaultCompactionThreshold
+}
+
+// ResolveEffectiveThreshold returns the per-context-window compaction threshold
+// (the same tier the auto-compaction trigger uses). An explicit configured
+// value wins over the tiers. Anything that sizes content against the
+// compaction budget — tool output budgets, the TUI context indicator — must
+// use this so it does not diverge from the trigger: using the base fraction
+// alone cuts tool output early while compaction is still far away.
+func ResolveEffectiveThreshold(contextWindow int, configured float64) float64 {
+	if configured > 0 {
+		return configured // user override wins
+	}
+	switch {
+	case contextWindow > maxCtxBoundaryTokens:
+		return maxCtxCompactionThreshold
+	case contextWindow >= midCtxBoundaryTokens:
+		return midCtxCompactionThreshold
+	case contextWindow >= highCtxBoundaryTokens:
+		return highCtxCompactionThreshold
+	default:
+		return defaultCompactionThreshold
+	}
 }
 
 func (c *SimpleCompactor) summarize(ctx context.Context, req CompactionRequest, previousSummary string, archive []api.Message) (string, error) {

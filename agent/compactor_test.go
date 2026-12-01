@@ -623,6 +623,48 @@ func TestResolveContextWindowTokensPrefersExplicitNumCtx(t *testing.T) {
 	}
 }
 
+func TestResolveEffectiveThresholdMatchesTriggerTiers(t *testing.T) {
+	tests := []struct {
+		name       string
+		window     int
+		configured float64
+		want       float64
+	}{
+		{name: "small window uses base tier", window: 16384, want: defaultCompactionThreshold},
+		{name: "32k tier", window: 32768, want: highCtxCompactionThreshold},
+		{name: "mid tier", window: 60000, want: midCtxCompactionThreshold},
+		{name: "80k+ tier", window: 90000, want: maxCtxCompactionThreshold},
+		{name: "user override wins", window: 90000, configured: 0.5, want: 0.5},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ResolveEffectiveThreshold(tt.window, tt.configured); got != tt.want {
+				t.Fatalf("ResolveEffectiveThreshold(%d, %v) = %v, want %v", tt.window, tt.configured, got, tt.want)
+			}
+		})
+	}
+}
+
+// The tool-output budget must line up with the auto-compaction trigger. If it
+// drops to the base fraction while the trigger uses a higher tier, every tool
+// result gets elided to an "output omitted because the context is full" stub
+// thousands of tokens before compaction can fire.
+func TestCompactionThresholdTokensMatchesTriggerTier(t *testing.T) {
+	compactor := &SimpleCompactor{Options: CompactionOptions{ContextWindowTokens: 90000}}
+	session := &Session{Compactor: compactor}
+	opts := RunOptions{}
+
+	budget := session.compactionThresholdTokens(opts)
+	window := compactor.ContextWindowTokens(opts.Options)
+	trigger := int(float64(window) * compactor.effectiveThreshold(window))
+	if budget != trigger {
+		t.Fatalf("tool budget = %d, auto-compaction trigger = %d; they must match", budget, trigger)
+	}
+	if want := int(90000 * maxCtxCompactionThreshold); budget != want {
+		t.Fatalf("tool budget = %d, want %d", budget, want)
+	}
+}
+
 func TestSimpleCompactorForceCompactsWithoutPromptEvalCount(t *testing.T) {
 	client := &fakeClient{
 		responses: [][]api.ChatResponse{{

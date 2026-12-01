@@ -140,6 +140,7 @@ func (c *recordingCompactor) ContextWindowTokens(options map[string]any) int {
 	return ResolveContextWindowTokens(options, 0)
 }
 func (c *recordingCompactor) Threshold() float64 { return 0 }
+func (c *recordingCompactor) ThresholdForContext(int) float64 { return 0 }
 func (c *recordingCompactor) ShouldCompact(_ CompactionRequest) (string, bool) {
 	return "", false
 }
@@ -159,6 +160,7 @@ func (c *oversizedCompactor) ContextWindowTokens(options map[string]any) int {
 	return ResolveContextWindowTokens(options, 0)
 }
 func (c *oversizedCompactor) Threshold() float64 { return 0 }
+func (c *oversizedCompactor) ThresholdForContext(int) float64 { return 0 }
 func (c *oversizedCompactor) ShouldCompact(_ CompactionRequest) (string, bool) {
 	return "", false
 }
