@@ -225,9 +225,9 @@ func TestEditDryRunDoesNotWrite(t *testing.T) {
 	}
 
 	result, err := (&Edit{}).Execute(context.Background(), agent.ToolContext{WorkingDir: dir}, map[string]any{
-		"path":     "note.txt",
-		"edits":    []any{map[string]any{"old_text": "world", "new_text": "earth"}},
-		"dry_run":  true,
+		"path":    "note.txt",
+		"edits":   []any{map[string]any{"old_text": "world", "new_text": "earth"}},
+		"dry_run": true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -960,5 +960,127 @@ func TestReadMissingFileIncludesPathHint(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "did you mean \"hello.txt\"") {
 		t.Fatalf("err missing path hint: %v", err)
+	}
+}
+
+func TestEditIndentationInsensitiveFallback(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "note.txt")
+	if err := os.WriteFile(path, []byte("func main() {\n\t\tprintln(1)\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// old_text was copied with spaces where the file has tabs.
+	result, err := (&Edit{}).Execute(context.Background(), agent.ToolContext{WorkingDir: dir}, map[string]any{
+		"path": "note.txt",
+		"edits": []any{
+			map[string]any{"old_text": "  println(1)", "new_text": "\t\tprintln(2)"},
+		},
+	})
+	if err == nil && !strings.Contains(result.Content, "indentation") {
+		t.Fatalf("expected whitespace note, got %q", result.Content)
+	}
+	content, _ := os.ReadFile(path)
+	if string(content) != "func main() {\n\t\tprintln(2)\n}\n" {
+		t.Fatalf("content = %q (err=%v)", content, err)
+	}
+}
+
+func TestEditWhitespaceFallbackStillRequiresUniqueMatch(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "note.txt")
+	if err := os.WriteFile(path, []byte("  x\n\t x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := (&Edit{}).Execute(context.Background(), agent.ToolContext{WorkingDir: dir}, map[string]any{
+		"path":     "note.txt",
+		"old_text": "x",
+		"new_text": "y",
+	})
+	if err == nil || !strings.Contains(err.Error(), "matched 2 times") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestEditOnErrorApplyWritesMatchingEdits(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "note.txt")
+	if err := os.WriteFile(path, []byte("keep me\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	result, err := (&Edit{}).Execute(context.Background(), agent.ToolContext{WorkingDir: dir}, map[string]any{
+		"path":     "note.txt",
+		"on_error": "apply",
+		"edits": []any{
+			map[string]any{"old_text": "keep", "new_text": "hold"},
+			map[string]any{"old_text": "missing", "new_text": "x"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(result.Content, "1 of 2") || !strings.Contains(result.Content, "not found") {
+		t.Fatalf("result = %q", result.Content)
+	}
+	content, _ := os.ReadFile(path)
+	if string(content) != "hold me\n" {
+		t.Fatalf("content = %q", content)
+	}
+}
+
+func TestEditMissingOldTextExplainsInsertion(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "note.txt")
+	if err := os.WriteFile(path, []byte("line\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := (&Edit{}).Execute(context.Background(), agent.ToolContext{WorkingDir: dir}, map[string]any{
+		"path":  "note.txt",
+		"edits": []any{map[string]any{"new_text": "added\n"}},
+	})
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "has new_text but no old_text") || !strings.Contains(msg, "to insert") {
+		t.Fatalf("err = %v", err)
+	}
+	if !strings.Contains(msg, "new_text") {
+		t.Fatalf("expected received keys listed, err = %v", err)
+	}
+}
+
+func TestEditAmbiguousErrorListsLines(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "note.txt")
+	if err := os.WriteFile(path, []byte("same\n other\nsame\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := (&Edit{}).Execute(context.Background(), agent.ToolContext{WorkingDir: dir}, map[string]any{
+		"path":     "note.txt",
+		"old_text": "same",
+		"new_text": "x",
+	})
+	if err == nil || !strings.Contains(err.Error(), "lines 1, 3") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestEditAcceptsSingleObjectEdits(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "note.txt")
+	if err := os.WriteFile(path, []byte("a b\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := (&Edit{}).Execute(context.Background(), agent.ToolContext{WorkingDir: dir}, map[string]any{
+		"path":  "note.txt",
+		"edits": map[string]any{"old_text": "b", "new_text": "c"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, _ := os.ReadFile(path)
+	if string(content) != "a c\n" {
+		t.Fatalf("content = %q", content)
 	}
 }

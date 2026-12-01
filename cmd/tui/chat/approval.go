@@ -339,12 +339,19 @@ func rawEditEntries(args map[string]any) []map[string]any {
 }
 
 func editEntryText(entry map[string]any, snake string) (string, bool) {
-	if value, ok := entry[snake].(string); ok {
-		return value, true
-	}
 	camel := strings.TrimSuffix(snake, "_text") + "Text"
-	if value, ok := entry[camel].(string); ok {
-		return value, true
+	keys := []string{snake, camel}
+	// Mirror the aliases the edit tool accepts so the dialog still shows
+	// sizes for models that spell the keys differently.
+	if snake == "old_text" {
+		keys = append(keys, "old_string", "oldString", "old", "find", "search")
+	} else {
+		keys = append(keys, "new_string", "newString", "new", "replace", "replacement")
+	}
+	for _, key := range keys {
+		if value, ok := entry[key].(string); ok {
+			return value, true
+		}
 	}
 	return "", false
 }

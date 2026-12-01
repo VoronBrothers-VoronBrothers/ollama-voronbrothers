@@ -115,7 +115,11 @@ func (e *Edit) Name() string {
 }
 
 func (e *Edit) Description() string {
-	return "Edit a file by exact-text replacement. If any edit in the batch fails, ALL failing old_texts are listed together and the file is left unchanged. Use dry_run to validate without writing."
+	return "Edit a file by text replacement. Call shape: {\"path\": \"f.go\", \"edits\": [{\"old_text\": \"exact text that already exists\", \"new_text\": \"replacement\"}]}. " +
+		"Every edit is matched against the ORIGINAL file, so each old_text must be unique and edits must not overlap. " +
+		"All failing edits are reported together; the file stays unchanged unless on_error=\"apply\". " +
+		"An entry without old_text is an error: to insert text, put the neighbouring existing line in old_text and repeat it (plus your addition) in new_text. " +
+		"Use dry_run=true to validate without writing."
 }
 
 func (e *Edit) Schema() api.ToolFunction {
@@ -141,7 +145,12 @@ func (e *Edit) Schema() api.ToolFunction {
 			Properties: editProps,
 			Required:   []string{"old_text", "new_text"},
 		},
-		Description: "Edits matched against the original file. Each old_text must be unique; keep it minimal.",
+		Description: "Edits matched against the original file. Each old_text must be unique; keep it minimal. If no exact match exists, indentation and trailing whitespace are ignored, and a unique match is still applied.",
+	})
+	props.Set("on_error", api.ToolProperty{
+		Type:        api.PropertyType{"string"},
+		Enum:        []any{"abort", "apply"},
+		Description: "abort (default): any failing edit leaves the file untouched. apply: write the edits that matched and report the failures in the result.",
 	})
 	props.Set("replace_all", api.ToolProperty{
 		Type:        api.PropertyType{"boolean"},
@@ -182,6 +191,12 @@ func (e *Edit) Execute(ctx context.Context, toolCtx agent.ToolContext, args map[
 	if v, ok := args["dry_run"].(bool); ok {
 		dryRun = v
 	}
+	// on_error="apply" writes the edits that matched and reports the
+	// failures alongside, instead of discarding the whole batch.
+	applyPartial := false
+	if v, ok := args["on_error"].(string); ok && strings.EqualFold(strings.TrimSpace(v), "apply") {
+		applyPartial = true
+	}
 
 	absPath, err := normalizeToolPath(toolCtx.WorkingDir, path)
 	if err != nil {
@@ -220,13 +235,17 @@ func (e *Edit) Execute(ctx context.Context, toolCtx agent.ToolContext, args map[
 	var updated string
 	replacements := 0
 	var matched []editMatch
+	var validationErrors []string
 	if replaceAll {
-		matches := strings.Count(content, edits[0].OldText)
-		if matches == 0 {
+		spans, _ := locateEditSpans(content, edits[0].OldText)
+		if len(spans) == 0 {
 			return agent.ToolResult{}, editNotFoundError(path, 0, 1, content, edits[0].OldText)
 		}
-		updated = strings.ReplaceAll(content, edits[0].OldText, edits[0].NewText)
-		replacements = matches
+		replacements = len(spans)
+		matched = make([]editMatch, 0, len(spans))
+		for _, span := range spans {
+			matched = append(matched, editMatch{editIndex: 0, offset: span.offset, length: span.length, newText: edits[0].NewText})
+		}
 	} else {
 		// Every edit is matched against the original file content rather
 		// than the output of earlier edits, so each edit must match exactly
@@ -236,27 +255,30 @@ func (e *Edit) Execute(ctx context.Context, toolCtx agent.ToolContext, args map[
 		// edit matches exactly once, so a single call gives the agent the full
 		// picture of what needs fixing (no one-failure-per-call loop).
 		matched = make([]editMatch, 0, len(edits))
-		var validationErrors []string
 		for i, edit := range edits {
-			count := strings.Count(content, edit.OldText)
+			offset, length, count, whitespace := locateEdit(content, edit.OldText)
 			if count == 0 {
 				validationErrors = append(validationErrors, editNotFoundError(path, i, len(edits), content, edit.OldText).Error())
 				continue
 			}
 			if count > 1 {
-				validationErrors = append(validationErrors, editAmbiguousError(path, i, len(edits), count).Error())
+				validationErrors = append(validationErrors, editAmbiguousError(path, i, len(edits), count, matchStartLines(content, edit.OldText)).Error())
 				continue
 			}
 			matched = append(matched, editMatch{
-				editIndex: i,
-				offset:    strings.Index(content, edit.OldText),
-				length:    len(edit.OldText),
-				newText:   edit.NewText,
+				editIndex:  i,
+				offset:     offset,
+				length:     length,
+				newText:    edit.NewText,
+				whitespace: whitespace,
 			})
 			replacements++
 		}
 
-		if len(validationErrors) > 0 {
+		if len(validationErrors) > 0 && !applyPartial {
+			return agent.ToolResult{}, fmt.Errorf("validation failed for %d of %d edits (file unchanged):\n- %s\nUse on_error=\"apply\" to write the matching edits anyway, or fix old_text and retry.", len(validationErrors), len(edits), strings.Join(validationErrors, "\n- "))
+		}
+		if len(matched) == 0 {
 			return agent.ToolResult{}, fmt.Errorf("validation failed for %d of %d edits (file unchanged):\n- %s", len(validationErrors), len(edits), strings.Join(validationErrors, "\n- "))
 		}
 
@@ -267,13 +289,13 @@ func (e *Edit) Execute(ctx context.Context, toolCtx agent.ToolContext, args map[
 				return agent.ToolResult{}, fmt.Errorf("edits[%d] and edits[%d] overlap in %s; merge them into one edit or target disjoint text", prev.editIndex, cur.editIndex, path)
 			}
 		}
+	}
 
-		// Apply from the end of the file backwards so earlier offsets stay valid.
-		updated = content
-		for i := len(matched) - 1; i >= 0; i-- {
-			m := matched[i]
-			updated = updated[:m.offset] + m.newText + updated[m.offset+m.length:]
-		}
+	// Apply from the end of the file backwards so earlier offsets stay valid.
+	updated = content
+	for i := len(matched) - 1; i >= 0; i-- {
+		m := matched[i]
+		updated = updated[:m.offset] + m.newText + updated[m.offset+m.length:]
 	}
 
 	if updated == content {
@@ -292,6 +314,9 @@ func (e *Edit) Execute(ctx context.Context, toolCtx agent.ToolContext, args map[
 				parts = append(parts, fmt.Sprintf("edits[%d] at lines %d–%d", m.editIndex, lineAt(content, m.offset), lineAt(content, m.offset+m.length)))
 			}
 		}
+		if len(validationErrors) > 0 {
+			parts = append(parts, fmt.Sprintf("%d edit(s) would fail:\n- %s", len(validationErrors), strings.Join(validationErrors, "\n- ")))
+		}
 		return agent.ToolResult{Content: fmt.Sprintf("Dry run OK for %s (file unchanged): %s.", path, strings.Join(parts, "; "))}, nil
 	}
 
@@ -299,7 +324,23 @@ func (e *Edit) Execute(ctx context.Context, toolCtx agent.ToolContext, args map[
 		return agent.ToolResult{}, err
 	}
 
-	return agent.ToolResult{Content: fmt.Sprintf("Updated %s (%d edit%s, %d replacement%s).", path, len(edits), plural(len(edits)), replacements, plural(replacements))}, nil
+	// Report what actually happened, including softened matches and any
+	// failures that were skipped under on_error="apply".
+	var notes []string
+	for _, m := range matched {
+		if m.whitespace {
+			notes = append(notes, fmt.Sprintf("edits[%d] matched after ignoring indentation/trailing whitespace (line %d)", m.editIndex, lineAt(content, m.offset)))
+		}
+	}
+	msg := fmt.Sprintf("Updated %s (%d edit%s, %d replacement%s).", path, len(edits), plural(len(edits)), replacements, plural(replacements))
+	if len(validationErrors) > 0 {
+		msg = fmt.Sprintf("Updated %s (%d of %d edit%s applied, %d replacement%s).", path, len(matched), len(edits), plural(len(edits)), replacements, plural(replacements))
+		msg += fmt.Sprintf("\n%d edit(s) were skipped:\n- %s", len(validationErrors), strings.Join(validationErrors, "\n- "))
+	}
+	if len(notes) > 0 {
+		msg += "\nNote: " + strings.Join(notes, "; ")
+	}
+	return agent.ToolResult{Content: msg}, nil
 }
 
 type Write struct{}
@@ -385,6 +426,9 @@ type editMatch struct {
 	offset    int
 	length    int
 	newText   string
+	// whitespace indicates the match was found only after ignoring
+	// per-line indentation and trailing whitespace.
+	whitespace bool
 }
 
 // parseEditArgs normalizes edit arguments from a tool call into a list of
@@ -436,9 +480,13 @@ func parseEditArray(raw any) ([]editReplacement, error) {
 			return nil, fmt.Errorf("edits must be an array of {old_text, new_text} objects")
 		}
 	}
+	// A single object is a common slip; treat it as a one-element array.
+	if entry, ok := raw.(map[string]any); ok {
+		raw = []any{entry}
+	}
 	items, ok := raw.([]any)
 	if !ok {
-		return nil, fmt.Errorf("edits must be an array of {old_text, new_text} objects")
+		return nil, fmt.Errorf("edits must be an array of {old_text, new_text} objects, got %T", raw)
 	}
 
 	edits := make([]editReplacement, 0, len(items))
@@ -447,14 +495,111 @@ func parseEditArray(raw any) ([]editReplacement, error) {
 		if !ok {
 			return nil, fmt.Errorf("edits[%d] must be an object with old_text and new_text", i)
 		}
-		oldText, oldOK := editTextArg(entry, "old_text", "oldText")
-		newText, newOK := editTextArg(entry, "new_text", "newText")
-		if !oldOK || !newOK {
-			return nil, fmt.Errorf("edits[%d] must be an object with old_text and new_text", i)
+		oldText, oldOK := editTextArg(entry, "old_text", "oldText", "old_string", "oldString", "old", "find", "search")
+		newText, newOK := editTextArg(entry, "new_text", "newText", "new_string", "newString", "new", "replace", "replacement")
+		switch {
+		case !oldOK && newOK:
+			return nil, fmt.Errorf("edits[%d] has new_text but no old_text (keys received: %s); old_text is the existing file text being replaced — to insert, put a neighbouring line in old_text and repeat it at the start of new_text", i, sortedKeys(entry))
+		case oldOK && !newOK:
+			return nil, fmt.Errorf("edits[%d] has old_text but no new_text (keys received: %s); send \"new_text\": \"\" to delete the match", i, sortedKeys(entry))
+		case !oldOK && !newOK:
+			return nil, fmt.Errorf("edits[%d] must be an object with old_text and new_text (keys received: %s)", i, sortedKeys(entry))
 		}
 		edits = append(edits, editReplacement{OldText: oldText, NewText: newText})
 	}
 	return edits, nil
+}
+
+// locateEdit finds oldText in content. It first tries an exact byte match; if
+// that finds nothing, it retries line by line ignoring indentation and
+// trailing whitespace, which is what usually differs when an agent copies text
+// from a summary instead of from the file itself. It returns the number of
+// candidate matches so callers can still demand uniqueness.
+func locateEdit(content, oldText string) (offset, length, count int, whitespace bool) {
+	spans, softened := locateEditSpans(content, oldText)
+	if len(spans) == 0 {
+		return 0, 0, 0, false
+	}
+	return spans[0].offset, spans[0].length, len(spans), softened
+}
+
+// editSpan is a located match inside the original file content.
+type editSpan struct {
+	offset int
+	length int
+}
+
+// locateEditSpans returns every match of oldText, preferring exact byte
+// matches and falling back to whitespace-insensitive matching. The second
+// return value reports whether the fallback was used.
+func locateEditSpans(content, oldText string) ([]editSpan, bool) {
+	if oldText == "" {
+		return nil, false
+	}
+	var spans []editSpan
+	for offset := 0; offset <= len(content); {
+		index := strings.Index(content[offset:], oldText)
+		if index < 0 {
+			break
+		}
+		at := offset + index
+		spans = append(spans, editSpan{offset: at, length: len(oldText)})
+		offset = at + len(oldText)
+	}
+	if len(spans) > 0 {
+		return spans, false
+	}
+	return trimMatchSpans(content, oldText), true
+}
+
+// trimMatchSpans is the whitespace-insensitive counterpart of locateEditSpans.
+func trimMatchSpans(content, oldText string) []editSpan {
+	if strings.TrimSpace(oldText) == "" {
+		return nil
+	}
+	wantLines := strings.Split(strings.TrimSuffix(oldText, "\n"), "\n")
+	lines := strings.SplitAfter(content, "\n")
+	if len(lines) < len(wantLines) {
+		return nil
+	}
+	starts := make([]int, len(lines))
+	pos := 0
+	for i, line := range lines {
+		starts[i] = pos
+		pos += len(line)
+	}
+	keepNewline := strings.HasSuffix(oldText, "\n")
+	var spans []editSpan
+	for i := 0; i+len(wantLines) <= len(lines); i++ {
+		same := true
+		for j := range wantLines {
+			if strings.TrimSpace(lines[i+j]) != strings.TrimSpace(wantLines[j]) {
+				same = false
+				break
+			}
+		}
+		if !same {
+			continue
+		}
+		last := lines[i+len(wantLines)-1]
+		if !keepNewline {
+			last = strings.TrimSuffix(last, "\n")
+		}
+		start := starts[i]
+		spans = append(spans, editSpan{offset: start, length: starts[i+len(wantLines)-1] + len(last) - start})
+	}
+	return spans
+}
+
+// sortedKeys formats the keys of a tool argument object for error messages so
+// the agent can see what it actually sent.
+func sortedKeys(m map[string]any) string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return strings.Join(keys, ", ")
 }
 
 // editTextArg reads the first present string key, tolerating both snake_case
@@ -603,11 +748,39 @@ func truncRunes(s string, n int) string {
 	return string(r[:n]) + "…"
 }
 
-func editAmbiguousError(path string, editIndex, totalEdits, occurrences int) error {
-	if totalEdits == 1 {
-		return fmt.Errorf("old_text matched %d times in %s; set replace_all to true to replace every match", occurrences, path)
+func editAmbiguousError(path string, editIndex, totalEdits, occurrences int, lines []int) error {
+	where := ""
+	if len(lines) > 0 {
+		parts := make([]string, 0, len(lines))
+		for _, line := range lines {
+			parts = append(parts, strconv.Itoa(line))
+		}
+		where = fmt.Sprintf(" (lines %s)", strings.Join(parts, ", "))
 	}
-	return fmt.Errorf("edits[%d].old_text matched %d times in %s; each edit must match exactly once, so provide more surrounding context", editIndex, occurrences, path)
+	if totalEdits == 1 {
+		return fmt.Errorf("old_text matched %d times in %s%s; set replace_all to true to replace every match, or add surrounding lines to pick one", occurrences, path, where)
+	}
+	return fmt.Errorf("edits[%d].old_text matched %d times in %s%s; each edit must match exactly once, so provide more surrounding context", editIndex, occurrences, path, where)
+}
+
+// matchStartLines returns the 1-based start line of every occurrence of a
+// located edit, capped so a pathological match set cannot flood the message.
+func matchStartLines(content, oldText string) []int {
+	var lines []int
+	const maxLines = 8
+	for offset := 0; offset <= len(content) && len(lines) < maxLines; {
+		index := strings.Index(content[offset:], oldText)
+		if index < 0 {
+			break
+		}
+		at := offset + index
+		lines = append(lines, lineAt(content, at))
+		offset = at + len(oldText)
+		if len(oldText) == 0 {
+			break
+		}
+	}
+	return lines
 }
 
 // normalizeToolPath resolves a tool-supplied path to a clean absolute path:
