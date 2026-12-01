@@ -111,57 +111,58 @@ type chatModel struct {
 	entries      []chatEntry
 	workingDir   string
 
-	input               []rune
-	inputCursor         int
-	inputCursorSet      bool
-	inputAttachments    []chatInputAttachment
-	inputPastedTexts    []chatInputPastedText
-	nextImageID         int
-	nextAudioID         int
-	nextPastedTextID    int
-	promptHistory       []string
-	promptCursor        int
-	promptDraft         []rune
-	promptActive        bool
-	running             bool
-	awaitingModel       bool
-	compacting          bool
-	cancel              context.CancelFunc
-	events              <-chan tea.Msg
-	compactEvents       <-chan tea.Msg
-	detectedToolCalls   []chatEntry
-	scroll              int
-	transcriptPinned    bool // reading anchor active; pinnedStart is the absolute line
-	pinnedStart         int  // absolute transcript line pinned while reading
-	toolOutputMode      bool
-	toolOutputOpen      bool
-	thinkingDetailsOpen bool
-	flowPrintedLines    int
-	thinking            bool
-	thinkingPhaseStart  int
-	thinkingTokens      int
-	runThinkingTokens   int
-	runOutputText       string
-	runStartEntryIdx    int
-	compactingTokens    int
-	contextTokens       int
-	contextEstimate     bool
-	tokensMode          bool
-	compactionDisabled  bool
-	modelPicker         *chatModelPicker
-	modelPickerModels   []ModelOption
-	thinkPicker         *chatThinkPicker
-	promptDebug         *chatPromptDebug
-	approvalPrompt      *chatApprovalPrompt
-	approvalController  *chatApprovalController
-	approvalState       *coreagent.ApprovalState
-	cloudAuthPrompt     *cloudAuthPrompt
-	pendingPrompts      []string
-	pendingModel        string
-	pollingDaemon       bool
-	defaultAllowAll     bool
-	permissionNotice    string
-	selection           chatSelection
+	input                 []rune
+	inputCursor           int
+	inputCursorSet        bool
+	inputAttachments      []chatInputAttachment
+	inputPastedTexts      []chatInputPastedText
+	nextImageID           int
+	nextAudioID           int
+	nextPastedTextID      int
+	promptHistory         []string
+	promptCursor          int
+	promptDraft           []rune
+	promptActive          bool
+	running               bool
+	awaitingModel         bool
+	compacting            bool
+	lastCompactionTrigger string // последний триггер компакции в сессии (для /prompt)
+	cancel                context.CancelFunc
+	events                <-chan tea.Msg
+	compactEvents         <-chan tea.Msg
+	detectedToolCalls     []chatEntry
+	scroll                int
+	transcriptPinned      bool // reading anchor active; pinnedStart is the absolute line
+	pinnedStart           int  // absolute transcript line pinned while reading
+	toolOutputMode        bool
+	toolOutputOpen        bool
+	thinkingDetailsOpen   bool
+	flowPrintedLines      int
+	thinking              bool
+	thinkingPhaseStart    int
+	thinkingTokens        int
+	runThinkingTokens     int
+	runOutputText         string
+	runStartEntryIdx      int
+	compactingTokens      int
+	contextTokens         int
+	contextEstimate       bool
+	tokensMode            bool
+	compactionDisabled    bool
+	modelPicker           *chatModelPicker
+	modelPickerModels     []ModelOption
+	thinkPicker           *chatThinkPicker
+	promptDebug           *chatPromptDebug
+	approvalPrompt        *chatApprovalPrompt
+	approvalController    *chatApprovalController
+	approvalState         *coreagent.ApprovalState
+	cloudAuthPrompt       *cloudAuthPrompt
+	pendingPrompts        []string
+	pendingModel          string
+	pollingDaemon         bool
+	defaultAllowAll       bool
+	permissionNotice      string
+	selection             chatSelection
 
 	systemPromptDisabled bool
 	attachedDocs         string // /add: concatenated text from attached files (txt, md, pdf)

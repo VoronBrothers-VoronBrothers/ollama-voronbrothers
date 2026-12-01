@@ -177,4 +177,14 @@ func TestPromptCompactionBudgetLines(t *testing.T) {
 	if got := strings.Join(aligned.promptCompactionBudgetLines(), "\n"); strings.Contains(got, "diverge") {
 		t.Fatalf("unexpected divergence warning: %q", got)
 	}
+
+	// The last triggered compaction (and its reason) is surfaced in /prompt.
+	aligned.lastCompactionTrigger = "tool_output"
+	if got := strings.Join(aligned.promptCompactionBudgetLines(), "\n"); !strings.Contains(got, "tool_output") {
+		t.Fatalf("missing last compaction trigger: %q", got)
+	}
+	aligned.lastCompactionTrigger = ""
+	if got := strings.Join(aligned.promptCompactionBudgetLines(), "\n"); !strings.Contains(got, "none this session") {
+		t.Fatalf("missing empty-state trigger line: %q", got)
+	}
 }

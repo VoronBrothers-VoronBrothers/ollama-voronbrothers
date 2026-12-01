@@ -509,6 +509,11 @@ func (m chatModel) promptCompactionBudgetLines() []string {
 	if toolAt != compactAt {
 		lines = append(lines, chatMetaStyle.Render("⚠ tool budget and compaction threshold diverge — tool output will be elided early"))
 	}
+	if trigger := strings.TrimSpace(m.lastCompactionTrigger); trigger != "" {
+		lines = append(lines, promptDebugFieldLine("last compaction", trigger, 0))
+	} else {
+		lines = append(lines, promptDebugFieldLine("last compaction", "none this session", 0))
+	}
 	return lines
 }
 

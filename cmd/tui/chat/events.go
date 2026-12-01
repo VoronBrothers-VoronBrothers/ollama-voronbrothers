@@ -213,6 +213,7 @@ func (m *chatModel) applyAgentEvent(event coreagent.Event) {
 		contextChanged = true
 	case coreagent.EventCompacted:
 		m.resetRunState()
+		m.lastCompactionTrigger = string(event.CompactionTrigger)
 		if len(event.Messages) > 0 {
 			m.liveMessages = slices.Clone(event.Messages)
 			m.messages = slices.Clone(event.Messages)
@@ -236,6 +237,7 @@ func (m *chatModel) applyAgentEvent(event coreagent.Event) {
 		}
 	case coreagent.EventCompactionSkipped:
 		m.resetRunState()
+		m.lastCompactionTrigger = string(event.CompactionTrigger) + " (skipped: " + event.Content + ")"
 		message := event.Content
 		if strings.TrimSpace(message) == "" {
 			message = coreagent.CompactionSkippedMessage(event.Error)
