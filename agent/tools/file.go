@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -117,8 +118,9 @@ func (e *Edit) Name() string {
 func (e *Edit) Description() string {
 	return "Edit a file by text replacement. Call shape: {\"path\": \"f.go\", \"edits\": [{\"old_text\": \"exact text that already exists\", \"new_text\": \"replacement\"}]}. " +
 		"Every edit is matched against the ORIGINAL file, so each old_text must be unique and edits must not overlap. " +
+		"To ADD text without removing anything, set \"insert_after\" or \"insert_before\" to true (or \"mode\": \"insert_after\") inside the edit: old_text is then the anchor line and new_text is inserted as whole line(s) next to it. " +
 		"All failing edits are reported together; the file stays unchanged unless on_error=\"apply\". " +
-		"An entry without old_text is an error: to insert text, put the neighbouring existing line in old_text and repeat it (plus your addition) in new_text. " +
+		"An entry without old_text is an error, and an ambiguous old_text is reported with line numbers and surrounding context. " +
 		"Use dry_run=true to validate without writing."
 }
 
@@ -130,7 +132,15 @@ func (e *Edit) Schema() api.ToolFunction {
 	})
 	editProps.Set("new_text", api.ToolProperty{
 		Type:        api.PropertyType{"string"},
-		Description: "Replacement text.",
+		Description: "Replacement text, or the text to add when the edit is an insertion.",
+	})
+	editProps.Set("insert_after", api.ToolProperty{
+		Type:        api.PropertyType{"boolean"},
+		Description: "Insert new_text as line(s) after the old_text anchor instead of replacing it.",
+	})
+	editProps.Set("insert_before", api.ToolProperty{
+		Type:        api.PropertyType{"boolean"},
+		Description: "Insert new_text as line(s) before the old_text anchor instead of replacing it.",
 	})
 
 	props := api.NewToolPropertiesMap()
@@ -145,7 +155,7 @@ func (e *Edit) Schema() api.ToolFunction {
 			Properties: editProps,
 			Required:   []string{"old_text", "new_text"},
 		},
-		Description: "Edits matched against the original file. Each old_text must be unique; keep it minimal. If no exact match exists, indentation and trailing whitespace are ignored, and a unique match is still applied.",
+		Description: "Edits matched against the original file. Each old_text must be unique; keep it minimal. If no exact match exists, indentation and trailing whitespace are ignored, and a unique match is still applied. Add insert_after/insert_before to append text next to the anchor instead of replacing it.",
 	})
 	props.Set("on_error", api.ToolProperty{
 		Type:        api.PropertyType{"string"},
@@ -262,14 +272,15 @@ func (e *Edit) Execute(ctx context.Context, toolCtx agent.ToolContext, args map[
 				continue
 			}
 			if count > 1 {
-				validationErrors = append(validationErrors, editAmbiguousError(path, i, len(edits), count, matchStartLines(content, edit.OldText)).Error())
+				validationErrors = append(validationErrors, editAmbiguousError(path, i, len(edits), count, matchStartLines(content, edit.OldText), matchContexts(content, edit.OldText)).Error())
 				continue
 			}
+			offset, length, newText := applyInsertMode(content, offset, length, edit)
 			matched = append(matched, editMatch{
 				editIndex:  i,
 				offset:     offset,
 				length:     length,
-				newText:    edit.NewText,
+				newText:    newText,
 				whitespace: whitespace,
 			})
 			replacements++
@@ -311,7 +322,12 @@ func (e *Edit) Execute(ctx context.Context, toolCtx agent.ToolContext, args map[
 			parts = append(parts, fmt.Sprintf("replace_all would apply %d replacement(s)", replacements))
 		} else {
 			for _, m := range matched {
-				parts = append(parts, fmt.Sprintf("edits[%d] at lines %d–%d", m.editIndex, lineAt(content, m.offset), lineAt(content, m.offset+m.length)))
+				switch edits[m.editIndex].Mode {
+				case editModeInsertAfter, editModeInsertBefore:
+					parts = append(parts, fmt.Sprintf("edits[%d] %s line %d", m.editIndex, insertModeVerb(edits[m.editIndex].Mode), lineAt(content, m.offset)))
+				default:
+					parts = append(parts, fmt.Sprintf("edits[%d] at lines %d–%d", m.editIndex, lineAt(content, m.offset), lineAt(content, m.offset+m.length)))
+				}
 			}
 		}
 		if len(validationErrors) > 0 {
@@ -324,12 +340,15 @@ func (e *Edit) Execute(ctx context.Context, toolCtx agent.ToolContext, args map[
 		return agent.ToolResult{}, err
 	}
 
-	// Report what actually happened, including softened matches and any
-	// failures that were skipped under on_error="apply".
+	// Report what actually happened, including softened matches, inserted
+	// blocks and any failures that were skipped under on_error="apply".
 	var notes []string
 	for _, m := range matched {
 		if m.whitespace {
-			notes = append(notes, fmt.Sprintf("edits[%d] matched after ignoring indentation/trailing whitespace (line %d)", m.editIndex, lineAt(content, m.offset)))
+			notes = append(notes, fmt.Sprintf("edits[%d] matched after ignoring indentation/trailing whitespace (at line %d)", m.editIndex, lineAt(content, m.offset)))
+		}
+		if mode := edits[m.editIndex].Mode; mode != editModeReplace {
+			notes = append(notes, fmt.Sprintf("edits[%d] inserted %s line %d: %q", m.editIndex, strings.TrimPrefix(mode, "insert_"), anchorLine(content, m), firstLineSummary(edits[m.editIndex].NewText)))
 		}
 	}
 	msg := fmt.Sprintf("Updated %s (%d edit%s, %d replacement%s).", path, len(edits), plural(len(edits)), replacements, plural(replacements))
@@ -416,9 +435,21 @@ func (w *Write) Execute(ctx context.Context, toolCtx agent.ToolContext, args map
 
 // editReplacement is one targeted replacement within an edit call.
 type editReplacement struct {
+	// OldText is the text to find: the text being replaced, or the anchor
+	// that decides where insertion happens.
 	OldText string
 	NewText string
+	// Mode is editModeReplace (default), editModeInsertAfter or
+	// editModeInsertBefore. Insert modes keep OldText as a locating anchor
+	// and add NewText on its own line(s) instead of replacing it.
+	Mode string
 }
+
+const (
+	editModeReplace      = ""
+	editModeInsertAfter  = "insert_after"
+	editModeInsertBefore = "insert_before"
+)
 
 // editMatch locates one editReplacement within the original file content.
 type editMatch struct {
@@ -453,7 +484,8 @@ func parseEditArgs(args map[string]any) ([]editReplacement, bool, error) {
 		if !ok {
 			return nil, false, fmt.Errorf("new_text parameter is required")
 		}
-		edits = append(edits, editReplacement{OldText: oldText, NewText: newText})
+		mode, _ := editInsertMode(args)
+		edits = append(edits, editReplacement{OldText: oldText, NewText: newText, Mode: mode})
 	}
 
 	if len(edits) == 0 {
@@ -469,6 +501,9 @@ func parseEditArgs(args map[string]any) ([]editReplacement, bool, error) {
 	}
 	if replaceAll && len(edits) != 1 {
 		return nil, false, fmt.Errorf("replace_all only applies to a single edit")
+	}
+	if replaceAll && edits[0].Mode != editModeReplace {
+		return nil, false, fmt.Errorf("replace_all cannot be combined with %s; use separate edits", edits[0].Mode)
 	}
 	return edits, replaceAll, nil
 }
@@ -497,17 +532,57 @@ func parseEditArray(raw any) ([]editReplacement, error) {
 		}
 		oldText, oldOK := editTextArg(entry, "old_text", "oldText", "old_string", "oldString", "old", "find", "search")
 		newText, newOK := editTextArg(entry, "new_text", "newText", "new_string", "newString", "new", "replace", "replacement")
+		// Insertion is a mode of the same edit: old_text anchors the position,
+		// new_text is added next to it instead of replacing it.
+		mode, modeOK := editInsertMode(entry)
+		if modeOK && !newOK {
+			return nil, fmt.Errorf("edits[%d] has %s but no new_text (keys received: %s); new_text is the text to insert", i, mode, sortedKeys(entry))
+		}
 		switch {
 		case !oldOK && newOK:
-			return nil, fmt.Errorf("edits[%d] has new_text but no old_text (keys received: %s); old_text is the existing file text being replaced — to insert, put a neighbouring line in old_text and repeat it at the start of new_text", i, sortedKeys(entry))
+			return nil, fmt.Errorf("edits[%d] has new_text but no old_text (keys received: %s); old_text is the existing file text being replaced — to insert, put a neighbouring existing line in old_text and the addition in new_text with \"insert_after\": \"insert_after\"", i, sortedKeys(entry))
 		case oldOK && !newOK:
 			return nil, fmt.Errorf("edits[%d] has old_text but no new_text (keys received: %s); send \"new_text\": \"\" to delete the match", i, sortedKeys(entry))
 		case !oldOK && !newOK:
 			return nil, fmt.Errorf("edits[%d] must be an object with old_text and new_text (keys received: %s)", i, sortedKeys(entry))
 		}
-		edits = append(edits, editReplacement{OldText: oldText, NewText: newText})
+		edits = append(edits, editReplacement{OldText: oldText, NewText: newText, Mode: mode})
 	}
 	return edits, nil
+}
+
+// editInsertMode reads the optional insertion mode of one edit. Models spell
+// it either as a boolean flag (insert_after/insert_before: true) or as a
+// string mode ("mode": "insert_after"), so both are accepted.
+func editInsertMode(entry map[string]any) (string, bool) {
+	if value, ok := entry["mode"].(string); ok {
+		mode := strings.ToLower(strings.TrimSpace(value))
+		switch {
+		case strings.Contains(mode, "after"), strings.Contains(mode, "below"), strings.Contains(mode, "append"):
+			return editModeInsertAfter, true
+		case strings.Contains(mode, "before"), strings.Contains(mode, "above"), strings.Contains(mode, "prepend"):
+			return editModeInsertBefore, true
+		}
+	}
+	after := editBoolArg(entry, "insert_after", "insertAfter", "add_below")
+	before := editBoolArg(entry, "insert_before", "insertBefore", "add_above")
+	switch {
+	case after && !before:
+		return editModeInsertAfter, true
+	case before && !after:
+		return editModeInsertBefore, true
+	}
+	return editModeReplace, false
+}
+
+// editBoolArg reports whether any of the given keys is set to true.
+func editBoolArg(entry map[string]any, keys ...string) bool {
+	for _, key := range keys {
+		if value, ok := entry[key].(bool); ok && value {
+			return true
+		}
+	}
+	return false
 }
 
 // locateEdit finds oldText in content. It first tries an exact byte match; if
@@ -589,6 +664,138 @@ func trimMatchSpans(content, oldText string) []editSpan {
 		spans = append(spans, editSpan{offset: start, length: starts[i+len(wantLines)-1] + len(last) - start})
 	}
 	return spans
+}
+
+// applyInsertMode turns an insert_after/insert_before edit into an equivalent
+// range on the original content. Insertion has no dedicated code path: it
+// becomes a zero-length replacement at the right spot, so offsets, overlap
+// checks and the reverse-apply loop stay unchanged.
+//
+// Insertion is line-oriented: insert_after adds the block right after the line
+// that contains the anchor's end, insert_before right before the line that
+// contains the anchor's start. The block inherits that line's indentation
+// unless it already brings its own.
+func applyInsertMode(content string, offset, length int, edit editReplacement) (int, int, string) {
+	if edit.Mode == editModeReplace {
+		return offset, length, edit.NewText
+	}
+	eol := detectEOL(content)
+	block := normalizeEOL(indentLike(lineAtOffset(content, offset), ensureTrailingNewline(edit.NewText)), eol)
+	switch edit.Mode {
+	case editModeInsertAfter:
+		lineEnd := endOfLine(content, offset+length)
+		// The anchor may be the last line of the file with no trailing newline.
+		if lineEnd > 0 && content[lineEnd-1] != '\n' {
+			block = eol + block
+		}
+		return lineEnd, 0, block
+	case editModeInsertBefore:
+		return startOfLine(content, offset), 0, block
+	}
+	return offset, length, edit.NewText
+}
+
+// detectEOL reports the line ending style used by the file.
+func detectEOL(content string) string {
+	if strings.Contains(content, "\r\n") {
+		return "\r\n"
+	}
+	return "\n"
+}
+
+// normalizeEOL rewrites every line break in text to the given style.
+func normalizeEOL(text, eol string) string {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	return strings.ReplaceAll(text, "\n", eol)
+}
+
+// startOfLine returns the offset of the first byte of the line holding pos.
+func startOfLine(content string, pos int) int {
+	if index := strings.LastIndex(content[:pos], "\n"); index >= 0 {
+		return index + 1
+	}
+	return 0
+}
+
+// endOfLine returns the offset just past the newline of the line holding pos.
+func endOfLine(content string, pos int) int {
+	if index := strings.Index(content[pos:], "\n"); index >= 0 {
+		return pos + index + 1
+	}
+	return len(content)
+}
+
+// lineAtOffset returns the full text of the line holding pos, without the
+// trailing newline.
+func lineAtOffset(content string, pos int) string {
+	return strings.TrimRight(content[startOfLine(content, pos):endOfLine(content, pos)], "\r\n")
+}
+
+// anchorLine reports the line an insertion was anchored to: for insert_before
+// that is the insertion point itself, for insert_after the line just above it.
+func anchorLine(content string, m editMatch) int {
+	if m.length > 0 {
+		return lineAt(content, m.offset)
+	}
+	if m.offset == 0 {
+		return 1
+	}
+	return lineAt(content, startOfLine(content, m.offset-1))
+}
+
+// insertModeVerb describes where an edit applies, for human-readable reports.
+func insertModeVerb(mode string) string {
+	switch mode {
+	case editModeInsertAfter:
+		return "would insert after"
+	case editModeInsertBefore:
+		return "would insert before"
+	}
+	return "replaces line"
+}
+
+// ensureTrailingNewline makes sure an inserted block ends its own line.
+func ensureTrailingNewline(text string) string {
+	if text == "" || strings.HasSuffix(text, "\n") {
+		return text
+	}
+	if strings.HasSuffix(text, "\r") {
+		return text + "\n"
+	}
+	return text + "\n"
+}
+
+// indentLike prefixes every line of text with the indentation of anchorLine,
+// unless that line is already indented itself.
+func indentLike(anchorLine, text string) string {
+	indent := leadingIndent(anchorLine)
+	if indent == "" || strings.TrimSpace(text) == "" {
+		return text
+	}
+	lines := strings.SplitAfter(text, "\n")
+	var b strings.Builder
+	for _, line := range lines {
+		if strings.TrimSpace(line) == "" {
+			b.WriteString(line)
+			continue
+		}
+		if leadingIndent(line) == "" {
+			b.WriteString(indent)
+		}
+		b.WriteString(line)
+	}
+	return b.String()
+}
+
+// leadingIndent returns the spaces/tabs that start the first non-empty line.
+func leadingIndent(text string) string {
+	for _, line := range strings.Split(text, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		return line[:len(line)-len(strings.TrimLeft(line, " \t"))]
+	}
+	return ""
 }
 
 // sortedKeys formats the keys of a tool argument object for error messages so
@@ -748,7 +955,7 @@ func truncRunes(s string, n int) string {
 	return string(r[:n]) + "…"
 }
 
-func editAmbiguousError(path string, editIndex, totalEdits, occurrences int, lines []int) error {
+func editAmbiguousError(path string, editIndex, totalEdits, occurrences int, lines []int, contexts []string) error {
 	where := ""
 	if len(lines) > 0 {
 		parts := make([]string, 0, len(lines))
@@ -757,10 +964,84 @@ func editAmbiguousError(path string, editIndex, totalEdits, occurrences int, lin
 		}
 		where = fmt.Sprintf(" (lines %s)", strings.Join(parts, ", "))
 	}
+	var err error
 	if totalEdits == 1 {
-		return fmt.Errorf("old_text matched %d times in %s%s; set replace_all to true to replace every match, or add surrounding lines to pick one", occurrences, path, where)
+		err = fmt.Errorf("old_text matched %d times in %s%s; set replace_all to true to replace every match, or add surrounding lines to pick one", occurrences, path, where)
+	} else {
+		err = fmt.Errorf("edits[%d].old_text matched %d times in %s%s; each edit must match exactly once, so provide more surrounding context", editIndex, occurrences, path, where)
 	}
-	return fmt.Errorf("edits[%d].old_text matched %d times in %s%s; each edit must match exactly once, so provide more surrounding context", editIndex, occurrences, path, where)
+	if len(contexts) == 0 {
+		return err
+	}
+	// Show what each occurrence looks like with neighbouring lines, so the
+	// agent can extend old_text in one step instead of guessing and retrying.
+	return fmt.Errorf("%w\nEach match with context (extend old_text with one of these neighbouring lines):\n%s", err, strings.Join(contexts, "\n"))
+}
+
+// matchContexts renders a short excerpt around every occurrence of oldText so
+// an ambiguous match can be disambiguated without re-reading the file.
+func matchContexts(content, oldText string) []string {
+	spans, _ := locateEditSpans(content, oldText)
+	if len(spans) == 0 {
+		return nil
+	}
+	lines := strings.Split(content, "\n")
+	if n := len(lines); n > 1 && lines[n-1] == "" {
+		// Drop the empty element created by the file's final newline.
+		lines = lines[:n-1]
+	}
+	starts := make([]int, len(lines))
+	pos := 0
+	for i, line := range lines {
+		starts[i] = pos
+		pos += len(line) + 1
+	}
+	const (
+		contextLines = 3
+		maxContexts  = 3
+	)
+	var out []string
+	for _, span := range spans {
+		if len(out) == maxContexts {
+			break
+		}
+		startLine := lineIndexAt(starts, len(lines), span.offset)
+		endLine := lineIndexAt(starts, len(lines), span.offset+span.length)
+		from := max(0, startLine-contextLines)
+		to := min(len(lines)-1, endLine+contextLines)
+		var b strings.Builder
+		b.WriteString(fmt.Sprintf("  line %d:\n", startLine+1))
+		for i := from; i <= to; i++ {
+			marker := "    "
+			if i >= startLine && i <= endLine {
+				marker = "  > "
+			}
+			b.WriteString(fmt.Sprintf("%s%4d | %s\n", marker, i+1, strings.TrimRight(lines[i], "\r")))
+		}
+		out = append(out, strings.TrimRight(b.String(), "\n"))
+	}
+	if len(spans) > len(out) {
+		out = append(out, fmt.Sprintf("  …and %d more match(es)", len(spans)-len(out)))
+	}
+	return out
+}
+
+// lineIndexAt returns the index of the line containing the byte offset.
+func lineIndexAt(starts []int, lineCount, offset int) int {
+	index := sort.SearchInts(starts, offset+1) - 1
+	if index < 0 {
+		return 0
+	}
+	if index >= lineCount {
+		return lineCount - 1
+	}
+	return index
+}
+
+// firstLineSummary shortens new_text for a one-line report.
+func firstLineSummary(text string) string {
+	line := strings.SplitN(strings.TrimSpace(text), "\n", 2)[0]
+	return truncRunes(line, 60)
 }
 
 // matchStartLines returns the 1-based start line of every occurrence of a

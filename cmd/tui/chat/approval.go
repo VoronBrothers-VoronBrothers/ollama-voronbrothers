@@ -284,7 +284,7 @@ func approvalToolCallDetail(call coreagent.ApprovalToolCall, width int) string {
 func editApprovalSummary(args map[string]any) string {
 	edits := rawEditEntries(args)
 	if len(edits) > 0 {
-		oldChars, newChars := 0, 0
+		oldChars, newChars, inserts := 0, 0, 0
 		for _, entry := range edits {
 			if oldText, ok := editEntryText(entry, "old_text"); ok {
 				oldChars += len([]rune(oldText))
@@ -292,8 +292,15 @@ func editApprovalSummary(args map[string]any) string {
 			if newText, ok := editEntryText(entry, "new_text"); ok {
 				newChars += len([]rune(newText))
 			}
+			if entryIsInsert(entry) {
+				inserts++
+			}
 		}
-		return fmt.Sprintf("edits: %d (old: %d chars, new: %d chars)", len(edits), oldChars, newChars)
+		summary := fmt.Sprintf("edits: %d (old: %d chars, new: %d chars)", len(edits), oldChars, newChars)
+		if inserts > 0 {
+			summary += fmt.Sprintf(", %d insertion(s)", inserts)
+		}
+		return summary
 	}
 	if raw, ok := args["edits"]; ok {
 		if s, ok := raw.(string); ok {
@@ -354,6 +361,21 @@ func editEntryText(entry map[string]any, snake string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// entryIsInsert reports whether an edit entry asks for insertion rather than
+// replacement, mirroring the keys the edit tool accepts.
+func entryIsInsert(entry map[string]any) bool {
+	for _, key := range []string{"insert_after", "insertAfter", "insert_before", "insertBefore", "add_below", "add_above"} {
+		if value, ok := entry[key].(bool); ok && value {
+			return true
+		}
+	}
+	if mode, ok := entry["mode"].(string); ok {
+		mode = strings.ToLower(strings.TrimSpace(mode))
+		return strings.Contains(mode, "insert") || strings.Contains(mode, "after") || strings.Contains(mode, "before")
+	}
+	return false
 }
 
 func renderApprovalChoices(request coreagent.ApprovalRequest, cursor int, width int) []string {

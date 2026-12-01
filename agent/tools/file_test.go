@@ -1084,3 +1084,193 @@ func TestEditAcceptsSingleObjectEdits(t *testing.T) {
 		t.Fatalf("content = %q", content)
 	}
 }
+
+func TestEditInsertAfterAddsLine(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "note.txt")
+	content := "func main() {\n\tprintln(1)\n}\n"
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := (&Edit{}).Execute(context.Background(), agent.ToolContext{WorkingDir: dir}, map[string]any{
+		"path": "note.txt",
+		"edits": []any{map[string]any{
+			"old_text":     "\tprintln(1)",
+			"new_text":     "println(2)\nprintln(3)",
+			"insert_after": true,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(result.Content, "inserted") {
+		t.Fatalf("result = %q", result.Content)
+	}
+	got, _ := os.ReadFile(path)
+	want := "func main() {\n\tprintln(1)\n\tprintln(2)\n\tprintln(3)\n}\n"
+	if string(got) != want {
+		t.Fatalf("content = %q, want %q", got, want)
+	}
+}
+
+func TestEditInsertBeforeKeepsAnchorLine(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "note.txt")
+	if err := os.WriteFile(path, []byte("a\nb\nc\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := (&Edit{}).Execute(context.Background(), agent.ToolContext{WorkingDir: dir}, map[string]any{
+		"path": "note.txt",
+		"edits": []any{map[string]any{
+			"old_text":      "b",
+			"new_text":      "inserted",
+			"insert_before": true,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(path)
+	if string(got) != "a\ninserted\nb\nc\n" {
+		t.Fatalf("content = %q", got)
+	}
+}
+
+func TestEditInsertModeStringAccepted(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "note.txt")
+	if err := os.WriteFile(path, []byte("  x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := (&Edit{}).Execute(context.Background(), agent.ToolContext{WorkingDir: dir}, map[string]any{
+		"path": "note.txt",
+		"edits": []any{map[string]any{
+			"old_text": "x",
+			"new_text": "y",
+			"mode":     "insert_after",
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(path)
+	if string(got) != "  x\n  y\n" {
+		t.Fatalf("content = %q", got)
+	}
+}
+
+func TestEditInsertWithoutNewTextExplains(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "note.txt")
+	if err := os.WriteFile(path, []byte("a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := (&Edit{}).Execute(context.Background(), agent.ToolContext{WorkingDir: dir}, map[string]any{
+		"path":  "note.txt",
+		"edits": []any{map[string]any{"old_text": "a", "insert_after": true}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "new_text is the text to insert") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestEditReplaceAllRejectsInsertMode(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "note.txt")
+	if err := os.WriteFile(path, []byte("a\na\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := (&Edit{}).Execute(context.Background(), agent.ToolContext{WorkingDir: dir}, map[string]any{
+		"path":        "note.txt",
+		"old_text":    "a",
+		"new_text":    "b",
+		"replace_all": true,
+		"mode":        "insert_after",
+	})
+	if err == nil || !strings.Contains(err.Error(), "replace_all cannot be combined") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestEditAmbiguousErrorShowsContext(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "note.txt")
+	content := "head\nctx1\nsame\nctx2\nmid\nctx3\nsame\nctx4\ntail\n"
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := (&Edit{}).Execute(context.Background(), agent.ToolContext{WorkingDir: dir}, map[string]any{
+		"path":     "note.txt",
+		"old_text": "same",
+		"new_text": "x",
+	})
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	msg := err.Error()
+	for _, want := range []string{"matched 2 times", "lines 3, 7", "Each match with context", ">    3 | same", ">    7 | same", "ctx1", "ctx4"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("missing %q in err:\n%s", want, msg)
+		}
+	}
+}
+
+func TestEditInsertAfterLastLineWithoutNewline(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "note.txt")
+	if err := os.WriteFile(path, []byte("a\nb"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&Edit{}).Execute(context.Background(), agent.ToolContext{WorkingDir: dir}, map[string]any{
+		"path":  "note.txt",
+		"edits": []any{map[string]any{"old_text": "b", "new_text": "c", "insert_after": true}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(path)
+	if string(got) != "a\nb\nc\n" {
+		t.Fatalf("content = %q", got)
+	}
+}
+
+func TestEditInsertKeepsCRLF(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "note.txt")
+	if err := os.WriteFile(path, []byte("a\r\nb\r\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&Edit{}).Execute(context.Background(), agent.ToolContext{WorkingDir: dir}, map[string]any{
+		"path":  "note.txt",
+		"edits": []any{map[string]any{"old_text": "a", "new_text": "z", "insert_after": true}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(path)
+	if string(got) != "a\r\nz\r\nb\r\n" {
+		t.Fatalf("content = %q", got)
+	}
+}
+
+func TestEditDryRunShowsInsertion(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "note.txt")
+	if err := os.WriteFile(path, []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	result, err := (&Edit{}).Execute(context.Background(), agent.ToolContext{WorkingDir: dir}, map[string]any{
+		"path":    "note.txt",
+		"dry_run": true,
+		"edits":   []any{map[string]any{"old_text": "x", "new_text": "y", "insert_before": true}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(result.Content, "Dry run OK") {
+		t.Fatalf("result = %q", result.Content)
+	}
+	got, _ := os.ReadFile(path)
+	if string(got) != "x\n" {
+		t.Fatalf("dry run modified the file: %q", got)
+	}
+}
