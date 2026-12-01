@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	coreagent "github.com/ollama/ollama/agent"
 	"github.com/ollama/ollama/api"
 )
 
@@ -155,5 +156,25 @@ func TestHandleSaveCommandWritesTimestamps(t *testing.T) {
 	}
 	if !foundSlashEntry {
 		t.Fatalf("missing slash entry %q in %+v", wantSaved, out.entries)
+	}
+}
+
+func TestPromptCompactionBudgetLines(t *testing.T) {
+	m := chatModel{opts: Options{ContextWindowTokens: 90000}}
+	lines := strings.Join(m.promptCompactionBudgetLines(), "\n")
+	if !strings.Contains(lines, "ctx window") || !strings.Contains(lines, "compact at") {
+		t.Fatalf("missing budget lines: %q", lines)
+	}
+	// Without a compactor the tool budget falls back to the compaction point,
+	// so no divergence warning is rendered.
+	if strings.Contains(lines, "diverge") {
+		t.Fatalf("unexpected divergence warning: %q", lines)
+	}
+
+	// A compactor that resolves the adaptive tier keeps the budgets aligned.
+	real := &coreagent.SimpleCompactor{Options: coreagent.CompactionOptions{ContextWindowTokens: 90000}}
+	aligned := chatModel{opts: Options{ContextWindowTokens: 90000, Compactor: real}}
+	if got := strings.Join(aligned.promptCompactionBudgetLines(), "\n"); strings.Contains(got, "diverge") {
+		t.Fatalf("unexpected divergence warning: %q", got)
 	}
 }

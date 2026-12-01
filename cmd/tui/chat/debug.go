@@ -437,6 +437,12 @@ func (m *chatModel) promptDebugLines(width int) []string {
 		promptDebugFieldLine("messages", fmt.Sprint(len(req.Messages)), innerWidth),
 		promptDebugFieldLine("tools", fmt.Sprint(len(req.Tools)), innerWidth),
 	}
+	// Compaction budgets: the tool-output budget must equal the auto-compaction
+	// threshold. Showing both makes a divergence visible immediately instead of
+	// after the tool output has already been suppressed for several rounds.
+	if budgetLines := m.promptCompactionBudgetLines(); len(budgetLines) > 0 {
+		lines = append(lines, budgetLines...)
+	}
 	if len(req.Format) > 0 {
 		lines = append(lines, promptDebugFieldLine("format", strings.TrimSpace(string(req.Format)), innerWidth))
 	}
@@ -474,6 +480,36 @@ func (m *chatModel) promptDebugLines(width int) []string {
 	m.promptDebug.lines = lines
 	m.promptDebug.linesWidth = width
 	return m.promptDebug.lines
+}
+
+// promptCompactionBudgetLines renders the compaction budgets shown in /prompt.
+// tool budget (where tool output starts being cut) and compact at (where the
+// auto-compaction trigger fires) must agree; when they do not, the model goes
+// blind on tool output long before the history is actually compacted.
+func (m chatModel) promptCompactionBudgetLines() []string {
+	window := m.displayContextWindowTokens()
+	if window <= 0 {
+		return nil
+	}
+	threshold := coreagent.ResolveEffectiveThreshold(window, m.opts.CompactionThreshold)
+	compactAt := int(float64(window) * threshold)
+
+	toolAt := compactAt
+	if m.opts.Compactor != nil {
+		if fraction := m.opts.Compactor.ThresholdForContext(window); fraction > 0 {
+			toolAt = int(float64(window) * fraction)
+		}
+	}
+
+	lines := []string{
+		promptDebugFieldLine("ctx window", formatTokenCount(window), 0),
+		promptDebugFieldLine("tool output budget", formatTokenCount(toolAt), 0),
+		promptDebugFieldLine("compact at", formatTokenCount(compactAt)+" ("+fmt.Sprintf("%.2f", threshold)+")", 0),
+	}
+	if toolAt != compactAt {
+		lines = append(lines, chatMetaStyle.Render("⚠ tool budget and compaction threshold diverge — tool output will be elided early"))
+	}
+	return lines
 }
 
 func promptDebugFieldLine(label, value string, width int) string {

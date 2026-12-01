@@ -76,6 +76,7 @@ const (
 	tinyContextToolResultTokenWindow  = 4096
 	toolTruncationMarkerReserveTokens = 64
 	toolOutputFullOmissionPrefix      = "[tool output truncated: output omitted because the context is full;"
+	toolOutputTruncationHint          = "Use a narrower command, line range, or search query if more detail is needed."
 )
 
 type toolOutputOverflow struct {
@@ -353,7 +354,14 @@ func (s *Session) runCompactionStep(ctx context.Context, st *runState) error {
 	if st.toolBatch != nil {
 		keepLast = len(st.toolBatch.messages) + 1 // assistant tool_call msg + tool responses
 	}
-	st.messages, st.compactionSkipNotified, err = s.maybeCompact(ctx, st.runID, opts, st.messages, st.latest, keepLast, st.compactionSkipNotified)
+	// A fully omitted tool result means the model got a stub instead of the
+	// output it asked for. Compact right away (keeping this tool batch), so the
+	// next round starts from a summary instead of from blind stubs.
+	forced := CompactionTrigger("")
+	if st.toolBatch != nil && len(st.toolBatch.overflows) > 0 {
+		forced = CompactionTriggerToolOutput
+	}
+	st.messages, st.compactionSkipNotified, err = s.maybeCompact(ctx, st.runID, opts, st.messages, st.latest, keepLast, st.compactionSkipNotified, forced)
 	if err != nil {
 		s.emit(newErrorEvent(meta, err.Error()))
 		st.finishError(err)
@@ -767,7 +775,7 @@ func (s *Session) ensureDialogLog() *dialogLogger {
 	return s.dialogLog
 }
 
-func (s *Session) maybeCompact(ctx context.Context, runID string, opts RunOptions, messages []api.Message, latest api.ChatResponse, keepLastCount int, skipNotified bool) ([]api.Message, bool, error) {
+func (s *Session) maybeCompact(ctx context.Context, runID string, opts RunOptions, messages []api.Message, latest api.ChatResponse, keepLastCount int, skipNotified bool, forced CompactionTrigger) ([]api.Message, bool, error) {
 	if s.Compactor == nil || opts.DisableAutoCompaction {
 		return messages, skipNotified, nil
 	}
@@ -776,7 +784,15 @@ func (s *Session) maybeCompact(ctx context.Context, runID string, opts RunOption
 		v := keepLastCount
 		req.KeepLastCount = &v
 	}
+	if forced != "" {
+		// A tool result exceeded the budget and was elided: compaction must run
+		// now, otherwise the model keeps working with "output omitted" stubs.
+		req.Force = true
+	}
 	trigger := s.autoCompactionTrigger(req)
+	if forced != "" {
+		trigger = forced
+	}
 	if trigger != "" {
 		// Пресейв: глобальный сейв JSON диалога перед компакцией (/predsave-compaction).
 		PredsaveDialogBeforeCompaction(req.Model, req.SystemPrompt, req.Messages)
@@ -903,8 +919,53 @@ func (s *Session) toolMessageWithBudget(toolName, toolCallID, content string, op
 	// request instead of asking the user to prompt again.
 	availableRunes := (budgetTokens - baseTokens - overheadTokens - toolTruncationMarkerReserveTokens) * 4
 	maxRunes = min(maxRunes, max(0, availableRunes))
+
+	// Nothing fits: the model would get a bare "output omitted" stub and work
+	// blind. Spill the full output to disk and leave a pointer instead, so the
+	// model can still fetch what it needs with `read`.
+	if maxRunes <= 0 {
+		msg.Content = omittedToolResultWithPointer(toolName, content)
+		return msg
+	}
+
 	msg.Content = truncateToolResultContentTo(content, maxRunes)
+	if toolOutputFullyOmitted(msg.Content) {
+		msg.Content = omittedToolResultWithPointer(toolName, content, msg.Content)
+	}
 	return msg
+}
+
+// omittedToolResultWithPointer builds the tool message content used when the
+// budget leaves no room for the real output. The full text is spilled to a
+// file and the model is told the path, so a run that hits the wall can still
+// recover instead of operating on a contentless stub.
+func omittedToolResultWithPointer(toolName, content string, fallback ...string) string {
+	stub := ""
+	if len(fallback) > 0 {
+		stub = fallback[0]
+	} else {
+		stub = Truncate(content, TruncateConfig{
+			MaxRunes:           0,
+			FullOmissionPrefix: toolOutputFullOmissionPrefix,
+			Hint:               toolOutputTruncationHint,
+		})
+	}
+	path := spillPathFor(toolName, content)
+	if path == "" {
+		return stub
+	}
+	return fmt.Sprintf("%s\n\nFull output (%d chars) saved at: %s — use the file tool `read` on that path "+
+		"with a start/end line range to fetch only the lines you need.", stub, len([]rune(content)), path)
+}
+
+// spillPathFor writes content to the spill directory and returns the path. It
+// returns "" when the content cannot be persisted.
+func spillPathFor(toolName, content string) string {
+	if len([]rune(content)) == 0 {
+		return ""
+	}
+	_, path := spillToFile(toolName, content)
+	return path
 }
 
 func (s *Session) toolMessageForContext(toolName, toolCallID, content string, opts RunOptions, baseTokens int) api.Message {
@@ -1001,7 +1062,7 @@ func truncateToolResultContentTo(content string, maxRunes int) string {
 		HeadTail:           true,
 		HeadPct:            75,
 		Label:              "tool output",
-		Hint:               "Use a narrower command, line range, or search query if more detail is needed.",
+		Hint:               toolOutputTruncationHint,
 		FullOmissionPrefix: toolOutputFullOmissionPrefix,
 	})
 }

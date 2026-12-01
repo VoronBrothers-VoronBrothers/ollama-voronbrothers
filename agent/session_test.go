@@ -139,7 +139,7 @@ func (c *recordingCompactor) MaybeCompact(_ context.Context, req CompactionReque
 func (c *recordingCompactor) ContextWindowTokens(options map[string]any) int {
 	return ResolveContextWindowTokens(options, 0)
 }
-func (c *recordingCompactor) Threshold() float64 { return 0 }
+func (c *recordingCompactor) Threshold() float64              { return 0 }
 func (c *recordingCompactor) ThresholdForContext(int) float64 { return 0 }
 func (c *recordingCompactor) ShouldCompact(_ CompactionRequest) (string, bool) {
 	return "", false
@@ -159,7 +159,7 @@ func (c *oversizedCompactor) MaybeCompact(_ context.Context, req CompactionReque
 func (c *oversizedCompactor) ContextWindowTokens(options map[string]any) int {
 	return ResolveContextWindowTokens(options, 0)
 }
-func (c *oversizedCompactor) Threshold() float64 { return 0 }
+func (c *oversizedCompactor) Threshold() float64              { return 0 }
 func (c *oversizedCompactor) ThresholdForContext(int) float64 { return 0 }
 func (c *oversizedCompactor) ShouldCompact(_ CompactionRequest) (string, bool) {
 	return "", false
@@ -1539,6 +1539,72 @@ func TestSessionEmitsAutoCompactionActivityEvents(t *testing.T) {
 	}
 	if !hasEventType(events.events, EventCompacted) {
 		t.Fatalf("events missing compacted event: %#v", events.events)
+	}
+}
+
+func TestSessionForcesCompactionWhenToolOutputOmitted(t *testing.T) {
+	args := api.NewToolCallFunctionArguments()
+	client := &fakeClient{
+		responses: [][]api.ChatResponse{
+			{{
+				Message: api.Message{Role: "assistant", ToolCalls: []api.ToolCall{{
+					ID:       "call-1",
+					Function: api.ToolCallFunction{Name: "large_tool", Arguments: args},
+				}}},
+			}},
+			{{Message: api.Message{Role: "assistant", Content: "summary"}}},
+			{{Message: api.Message{Role: "assistant", Content: "done"}}},
+		},
+	}
+	registry := &Registry{}
+	registry.Register(largeTool{})
+	compactor := &recordingCompactor{}
+	session := &Session{
+		Client:        client,
+		Tools:         registry,
+		ApprovalState: approvalStateForTest(true, nil),
+		Compactor:     compactor,
+	}
+
+	// A tiny context window leaves no room for the tool result, so it is
+	// fully omitted and compaction must be forced in the same step.
+	if _, err := session.Run(context.Background(), RunOptions{
+		Model:       "model",
+		Options:     map[string]any{"num_ctx": 64},
+		NewMessages: []api.Message{{Role: "user", Content: "use a tool"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	forced := 0
+	for _, req := range compactor.requests {
+		if req.Force {
+			forced++
+		}
+	}
+	if forced == 0 {
+		t.Fatalf("compaction was never forced after the tool output was omitted: %#v", compactor.requests)
+	}
+}
+
+func TestOmittedToolResultKeepsSpillPointer(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	session := &Session{Compactor: &SimpleCompactor{Options: CompactionOptions{ContextWindowTokens: 64}}}
+	session.Compactor.(*SimpleCompactor).Options.Threshold = 0.9
+
+	content := strings.Repeat("payload line\n", 4000)
+	msg := session.toolMessageForContext("bash", "call-1", content, RunOptions{}, 0)
+
+	if !strings.Contains(msg.Content, "output omitted because the context is full") {
+		t.Fatalf("expected omission marker, got %q", msg.Content[:200])
+	}
+	if !strings.Contains(msg.Content, "saved at:") {
+		t.Fatalf("omitted tool result lost the spill pointer: %q", msg.Content)
+	}
+	path := msg.Content[strings.LastIndex(msg.Content, "saved at: ")+len("saved at: "):]
+	path = strings.TrimSpace(strings.SplitN(path, " ", 2)[0])
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("spill file %q missing: %v", path, err)
 	}
 }
 

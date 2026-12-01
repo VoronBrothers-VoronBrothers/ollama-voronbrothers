@@ -56,15 +56,21 @@ func spillDir() string {
 //
 // If content is under threshold, returns it unchanged (no file written).
 func spillToolResult(toolName, content string) string {
-	runes := len([]rune(content))
-	if runes <= spillThresholdRunes {
+	if len([]rune(content)) <= spillThresholdRunes {
 		return content
 	}
+	replacement, _ := spillToFile(toolName, content)
+	return replacement
+}
 
+// spillToFile writes content to the spill directory and returns the preview
+// text plus the file path. When the write fails (or the temp dir is
+// unavailable) it returns the original content and an empty path.
+func spillToFile(toolName, content string) (string, string) {
 	dir := spillDir()
 	if dir == "" {
-		// Can't determine home — fall back to normal truncation (no spill).
-		return content
+		// Can't determine temp dir — fall back to normal truncation (no spill).
+		return content, ""
 	}
 
 	hash := sha256.Sum256([]byte(toolName + "\x00" + content))
@@ -73,9 +79,10 @@ func spillToolResult(toolName, content string) string {
 
 	if err := os.WriteFile(filePath, []byte(content), 0o644); err != nil {
 		// Write failed — keep original content (will be truncated normally).
-		return content
+		return content, ""
 	}
 
+	runes := len([]rune(content))
 	tokenEstimate := runes / 4 // rough: 1 token ≈ 4 runes for mixed text
 	runesSlice := []rune(content)
 	head := string(runesSlice[:spillPreviewRunes])
@@ -90,7 +97,7 @@ func spillToolResult(toolName, content string) string {
 			"Tail (last %d chars):\n```\n...%s\n```\n\n"+
 			"To read more, use the file tool `read` on that path with a start/end line range — fetch only the lines you need, not the whole file.",
 		tokenEstimate, runes, filePath, spillPreviewRunes, head, omitted, spillTailRunes, tail,
-	)
+	), filePath
 }
 
 // cleanupSpillFiles removes spill files older than TTL. Called lazily on each
