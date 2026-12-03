@@ -77,7 +77,7 @@ var chatSlashCommands = []chatSlashCommand{
 	{name: "/token", description: "show stop reason and token counts under replies (toggle)", aliases: []string{"/токен"}},
 	{name: "/fullthink", description: "show/hide full thinking details (toggle)", aliases: []string{"/фуллмысль"}},
 	{name: "/save", usage: "/save [filename|path]", description: "save transcript + raw request to ~/.ollama/chats", aliases: []string{"/сохранить-чат"}},
-	{name: "/save-clear", usage: "/save-clear [filename|path]", description: "save only the raw request JSON (old /save format)"},
+	{name: "/save-clear", usage: "/save-clear [filename|path]", description: "save everything: full transcript (all lines, thinking, tool/command outputs) + raw model request"},
 	{name: "/add", usage: "/add <paths...>", description: "attach files (text/code/PDF) to context; folders = top-level only", aliases: []string{"/прикрепить"}},
 }
 

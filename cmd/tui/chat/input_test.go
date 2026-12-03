@@ -103,7 +103,7 @@ func TestChatHelpCommandShowsV1Commands(t *testing.T) {
 		"- `/bye`: exit",
 		"- `/prompt`: show full prompt, tools, and messages",
 		"- `/save [filename|path]`: save transcript + raw request to ~/.ollama/chats",
-		"- `/save-clear [filename|path]`: save only the raw request JSON (old /save format)",
+		"- `/save-clear [filename|path]`: save everything: full transcript (all lines, thinking, tool/command outputs) + raw model request",
 		"**Shortcuts**",
 		"- `shift+enter`: insert a newline",
 		"- `shift+tab`: toggle permission mode",
@@ -1724,6 +1724,10 @@ func TestChatSaveClearCommandWritesRawRequestJSON(t *testing.T) {
 		`"content": "You are Ollama."`,
 		`"role": "user"`,
 		`"content": "hello"`,
+		// /save-clear now writes the FULL document (transcript + request),
+		// not just the bare request JSON — verify full-document markers.
+		`"saved_at"`,
+		`"message_count"`,
 	} {
 		if !strings.Contains(raw, want) {
 			t.Fatalf("saved request missing %q:\n%s", want, raw)

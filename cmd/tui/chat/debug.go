@@ -149,14 +149,15 @@ func (m *chatModel) handleSaveCommand(args string) (tea.Model, tea.Cmd) {
 	return *m, nil
 }
 
-// handleSaveClearCommand — старое поведение /save: сырой JSON запроса модели.
+// handleSaveClearCommand — сохраняет буквально весь диалог: полный транскрипт
+// (все строки, обдумывание/thinking, выводы команд и инструментов, служебные
+// пометки) + сырой запрос модели в поле request. Ничего не обрезается.
 func (m *chatModel) handleSaveClearCommand(args string) (tea.Model, tea.Cmd) {
 	path, err := saveTargetPath(args, m.debugWorkingDirStr())
 	if err != nil {
 		return m.addDebugError(err)
 	}
-	req, _ := m.requestPreview()
-	data, err := json.MarshalIndent(req, "", "  ")
+	data, err := json.MarshalIndent(m.saveDoc(), "", "  ")
 	if err != nil {
 		return m.addDebugError(err)
 	}
