@@ -1795,10 +1795,9 @@ func (s *Server) ShowHandler(c *gin.Context) {
 				// prematurely. 0 = unknown, TUI keeps its own fallback.
 				ContextLength: ext.Provider.ContextWindowFor(ext.ModelID),
 			},
-			// [voron] universal prompt for external models: the TUIs build
-			// their system message from this field. It is NOT the model's own
-			// template system prompt (external models have none).
-			System: externalSystemPrompt(),
+			// [voron] per-model system prompt for external models: the TUIs build
+			// their system message from this field.
+			System: externalModelSystemPrompt(ext.Provider.Name, ext.ModelID),
 		})
 		return
 	}
@@ -2386,6 +2385,7 @@ func allowedHostsMiddleware(addr net.Addr) gin.HandlerFunc {
 
 func (s *Server) GenerateRoutes() (http.Handler, error) {
 	loadProviders()
+	ensureExternalPromptsDirs() // [voron] first-run init: create per-model prompt dirs + README
 
 	codexDesktopProxy, err := newCodexDesktopProxy()
 	if err != nil {

@@ -266,8 +266,33 @@ a `stop`/`feed` работают по id. Sweep ещё и **backfill'ит `brain
   всех моделей провайдера;
 - `context_windows` (необязательно) — per-model переопределение:
   `{"qwen/qwen3.8-27b": 262144}`; регистр не важен, значения ≤ 0 отбрасываются.
+- `reasoning_style` (необязательно) — формат reasoning-параметра в API-запросе:
+  - `"aitunnel"` (default): `{"reasoning": {"effort": "medium"}}`
+  - `"openai"`: `{"reasoning_effort": "medium"}`
 - модели с префиксом провайдера уходят во внешний API, локальные — нет
   (ветка `tryParseExternalModel` в `server/providers.go`).
+
+### Per-model system prompts
+
+Каждая внешняя модель может иметь СВОЙ системный промпт вместо общего:
+
+```
+~/.ollama/external_prompts/
+├── <provider_name>/
+│   ├── <model_id>.md     ← пер-модельный prompt (если есть, используется)
+│   └── ...
+└── README.md             ← создаётся автоматически при первом запуске
+```
+
+Файл ищется как `external_prompts/<provider>/<model_sanitized>.md`, где
+`/` в model ID заменяется на `_`. Если файла нет → fallback на глобальный
+`external_system_prompt.md`.
+
+Пример: модель `proxyapi/deepseek/deepseek-v4.1-flash-1017` ищет файл:
+`~/.ollama/external_prompts/proxyapi/deepseek_deepseek-v4.1-flash-1017.md`
+
+STABLE prompt per model → **prompt prefix caching** у провайдера работает оптимально.
+Каталоги + README создаются автоматически при первом запуске сервера.
 
 Зачем `context_window`: внешний API не отдаёт размер окна (в ответе
 `/v1/models` только `id`/`owned_by`). Значение из конфига попадает в

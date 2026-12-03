@@ -57,6 +57,14 @@ type openaiChatRequest struct {
 	Tools       []openaiTool    `json:"tools,omitempty"` // [voron] function calling
 	MaxTokens   *int            `json:"max_tokens,omitempty"`
 	Temperature *float64        `json:"temperature,omitempty"`
+	// [voron] reasoning effort — AITUNNEL format: {"reasoning": {"effort": "..."}}
+	Reasoning map[string]any    `json:"reasoning,omitempty"`
+	// [voron] reasoning effort — OpenAI native format: reasoning_effort: "medium"
+	ReasoningEffort *string     `json:"reasoning_effort,omitempty"`
+	// [voron] additional tuning parameters passed through as-is
+	TopK             *int      `json:"top_k,omitempty"`
+	MinP             *float64  `json:"min_p,omitempty"`
+	RepetitionPenalty *float64 `json:"repetition_penalty,omitempty"`
 	// [voron] ask for the final usage chunk so cached_tokens can be logged
 	StreamOptions *struct {
 		IncludeUsage bool `json:"include_usage"`
@@ -363,6 +371,7 @@ func buildOpenAIRequest(extRef *externalModelRef, ollamaBody []byte) ([]byte, er
 		Tools    []openaiTool      `json:"tools,omitempty"` // [voron] function calling
 		Stream   *bool             `json:"stream,omitempty"`
 		Options  map[string]any    `json:"options,omitempty"`
+		Think    any               `json:"think,omitempty"` // [voron] reasoning: bool or string effort level
 	}
 	if err := json.Unmarshal(ollamaBody, &req); err != nil {
 		return nil, fmt.Errorf("parse request: %w", err)
@@ -412,9 +421,9 @@ func buildOpenAIRequest(extRef *externalModelRef, ollamaBody []byte) ([]byte, er
 	// clients get it too. Clients that already sent it (the TUIs read it from
 	// ShowResponse.System) are detected by prependExternalSystemPrompt and the
 	// prompt is not duplicated.
-	openaiReq.Messages = prependExternalSystemPrompt(openaiReq.Messages, externalSystemPrompt())
+	openaiReq.Messages = prependExternalSystemPrompt(openaiReq.Messages, externalModelSystemPrompt(extRef.Provider.Name, extRef.ModelID))
 
-	// Pass through some options if present
+	// Pass through options if present
 	if req.Options != nil {
 		if maxTokens, ok := req.Options["num_predict"].(float64); ok && maxTokens > 0 {
 			tokens := int(maxTokens)
@@ -422,6 +431,39 @@ func buildOpenAIRequest(extRef *externalModelRef, ollamaBody []byte) ([]byte, er
 		}
 		if temp, ok := req.Options["temperature"].(float64); ok {
 			openaiReq.Temperature = &temp
+		}
+		// [voron] tuning params: pass through to provider that supports them
+		if topK, ok := req.Options["top_k"].(float64); ok && topK > 0 {
+			k := int(topK)
+			openaiReq.TopK = &k
+		}
+		if minP, ok := req.Options["min_p"].(float64); ok && minP > 0 {
+			openaiReq.MinP = &minP
+		}
+		if rp, ok := req.Options["repeat_penalty"].(float64); ok && rp != 1.0 {
+			openaiReq.RepetitionPenalty = &rp
+		}
+	}
+
+	// [voron] reasoning: convert Ollama "think" field to provider format.
+	// AITUNNEL style (default): {"reasoning": {"effort": "<level>"}}
+	// OpenAI native style:      "reasoning_effort": "<level>"
+	setReasoning := func(effort string) {
+		if extRef != nil && strings.EqualFold(extRef.Provider.ReasoningStyle, "openai") {
+			openaiReq.ReasoningEffort = &effort
+		} else {
+			// default: AITUNNEL format (nested object)
+			openaiReq.Reasoning = map[string]any{"effort": effort}
+		}
+	}
+	switch v := req.Think.(type) {
+	case bool:
+		if v {
+			setReasoning("medium")
+		} // false → no reasoning (provider default)
+	case string:
+		if v != "" && v != "none" && v != "off" {
+			setReasoning(v)
 		}
 	}
 

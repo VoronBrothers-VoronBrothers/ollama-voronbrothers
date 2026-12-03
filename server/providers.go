@@ -13,11 +13,14 @@ import (
 )
 
 // ProviderConfig describes an external API provider loaded from the config file.
+// Reasoning style values: "aitunnel" (default) sends {"reasoning":{"effort":...}},
+// "openai" sends reasoning_effort as a plain string.
 type ProviderConfig struct {
-	Name    string   `json:"name"`
-	BaseURL string   `json:"base_url"`
-	APIKey  string   `json:"api_key"`
-	Models  []string `json:"models"`
+	Name            string   `json:"name"`
+	BaseURL         string   `json:"base_url"`
+	APIKey          string   `json:"api_key"`
+	Models          []string `json:"models"`
+	ReasoningStyle  string   `json:"reasoning_style,omitempty"` // "aitunnel" (default) | "openai"
 
 	// [voron] optional context window hints. External providers do not report
 	// a context window through a Show-like endpoint, so the TUI would fall back
@@ -152,6 +155,16 @@ func loadProviders() {
 		if p.ContextWindow < 0 {
 			p.ContextWindow = 0
 		}
+		// [voron] normalize reasoning style: default "aitunnel" if unset/empty.
+		// Valid values: "aitunnel", "openai"
+		switch strings.ToLower(strings.TrimSpace(p.ReasoningStyle)) {
+		case "", "aitunnel":
+			p.ReasoningStyle = "aitunnel"
+		case "openai":
+		default:
+			slog.Warn("providers: unknown reasoning_style, falling back to aitunnel", "name", p.Name, "value", p.ReasoningStyle)
+			p.ReasoningStyle = "aitunnel"
+		}
 		for name, n := range p.ContextWindows {
 			if n <= 0 {
 				delete(p.ContextWindows, name)
@@ -201,10 +214,9 @@ func tryParseExternalModel(raw string) (*externalModelRef, bool) {
 	providerName := raw[:slashIdx]
 	modelID := raw[slashIdx+1:]
 
-	// ModelID must contain at least one more "/" (vendor/model)
-	if !strings.Contains(modelID, "/") {
-		return nil, false
-	}
+	// [voron] Allow both flat model IDs (e.g. "deepseek-v4.1-flash-1017" for AITUNNEL)
+	// and vendor/model format (e.g. "deepseek/deepseek-v4.1-flash-1017" for proxyapi).
+	// Provider name is already matched, so ModelID need not have a second slash.
 
 	provider := findProvider(providerName)
 	if provider == nil {
