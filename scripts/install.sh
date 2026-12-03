@@ -217,6 +217,14 @@ configure_systemd() {
     status "Adding current user to ollama group..."
     $SUDO usermod -a -G ollama $(whoami)
 
+    # [voron] OOB fix: the daemon runs as user `ollama` (its own home), so it cannot
+    # see the invoking user's ~/.ollama/{providers.json,external_prompts/,prompts}.
+    # Point its $HOME at the caller's home and grant recursive+default ACLs so a
+    # first-time install works without manual chgrp/chmod (API key stays private).
+    CALLER="${SUDO_USER:-${USER:-$(whoami)}}"
+    [ "$CALLER" = "root" ] && CALLER="$(whoami)"
+    CALLER_HOME="$(getent passwd "$CALLER" 2>/dev/null | cut -d: -f6)"
+
     status "Creating ollama systemd service..."
     cat <<EOF | $SUDO tee /etc/systemd/system/ollama.service >/dev/null
 [Unit]
@@ -230,10 +238,36 @@ Group=ollama
 Restart=always
 RestartSec=3
 Environment="PATH=$PATH"
+# [voron] daemon reads the invoking user's ~/.ollama config (providers/prompts).
+Environment="HOME=$CALLER_HOME"
 
 [Install]
 WantedBy=default.target
 EOF
+
+    # [voron] ensure caller's ~/.ollama exists (owned by caller) so the default
+    # ACL below is in place from the start; later files/dirs inherit it.
+    if [ "${SUDO:-}" = "sudo" ]; then
+        { $SUDO runuser -u "$CALLER" -- mkdir -p "$CALLER_HOME/.ollama" 2>/dev/null \
+          || $SUDO su -s /bin/sh -c "mkdir -p '$CALLER_HOME/.ollama'" "$CALLER" 2>/dev/null; } || true
+    else
+        [ -n "$CALLER_HOME" ] && mkdir -p "$CALLER_HOME/.ollama" 2>/dev/null || true
+    fi
+
+    # [voron] grant daemon (user `ollama`) read/traverse on caller's ~/.ollama,
+    # recursive + default so files created later inherit access. Keeps secrets private.
+    if available setfacl; then
+        status "Granting daemon read access to $CALLER_HOME/.ollama ..."
+        [ -n "$CALLER_HOME" ] && $SUDO setfacl -m u:ollama:x,u:"$CALLER":x "$CALLER_HOME" 2>/dev/null || true
+        if [ -d "$CALLER_HOME/.ollama" ]; then
+            # daemon reads; caller keeps full rwx so it can add/edit files/dirs the daemon creates.
+            $SUDO setfacl -Rm u:ollama:rX,u:"$CALLER":rwx "$CALLER_HOME/.ollama" 2>/dev/null || true
+            $SUDO setfacl -dm u:ollama:rX,u:"$CALLER":rwx "$CALLER_HOME/.ollama" 2>/dev/null || true
+        fi
+    else
+        warning "setfacl not found — daemon may fail to read ~/.ollama; install acl-utils or chgrp the files to 'ollama' group"
+    fi
+
     SYSTEMCTL_RUNNING="$(systemctl is-system-running || true)"
     case $SYSTEMCTL_RUNNING in
         running|degraded)
