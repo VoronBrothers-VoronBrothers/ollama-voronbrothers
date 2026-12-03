@@ -162,7 +162,27 @@ func (st *runState) finishError(err error) {
 	st.phase = runPhaseDone
 }
 
-func (s *Session) Run(ctx context.Context, opts RunOptions) (*RunResult, error) {
+// Run executes one agent run to completion. A panic anywhere inside the run
+// (including inside a tool) is converted into an error and written to the
+// crash log instead of killing the process: multi-hour unattended sessions
+// must not be lost to a single bad code path. The messages accumulated so far
+// are returned so the caller keeps the dialog.
+func (s *Session) Run(ctx context.Context, opts RunOptions) (result *RunResult, err error) {
+	var st *runState
+	defer func() {
+		r := recover()
+		if r == nil {
+			return
+		}
+		err = newPanicError(r, "agent.run", err)
+		// A panic must not force the user to re-type the whole prompt: hand back
+		// the messages collected before the failure.
+		if st != nil && result == nil {
+			result = &RunResult{Messages: st.messages, Latest: st.latest, WorkingDir: s.WorkingDir}
+		}
+		s.emitPanicError(opts, err)
+	}()
+
 	if err := s.validateRun(opts); err != nil {
 		return nil, err
 	}
@@ -187,7 +207,7 @@ func (s *Session) Run(ctx context.Context, opts RunOptions) (*RunResult, error) 
 		}
 	}
 
-	st := runState{
+	st = &runState{
 		runID:         runID,
 		opts:          opts,
 		phase:         runPhaseModel,
@@ -203,19 +223,19 @@ func (s *Session) Run(ctx context.Context, opts RunOptions) (*RunResult, error) 
 	for {
 		switch st.phase {
 		case runPhaseModel:
-			if err := s.runModelStep(ctx, &st); err != nil {
+			if err := s.runModelStep(ctx, st); err != nil {
 				return nil, err
 			}
 		case runPhaseTools:
-			if err := s.runToolStep(ctx, &st); err != nil {
+			if err := s.runToolStep(ctx, st); err != nil {
 				return nil, err
 			}
 		case runPhaseCompact:
-			if err := s.runCompactionStep(ctx, &st); err != nil {
+			if err := s.runCompactionStep(ctx, st); err != nil {
 				return nil, err
 			}
 		case runPhaseDone:
-			return s.finishRun(ctx, &st)
+			return s.finishRun(ctx, st)
 		}
 	}
 }
@@ -1099,7 +1119,10 @@ func Truncate(content string, cfg TruncateConfig) string {
 		return string(runes[:head]) + TruncMarker(cfg.Label, head, 0, omitted, false, cfg.Hint)
 	}
 
-	head := cfg.MaxRunes * cfg.HeadPct / 100
+	// HeadPct is a caller-supplied percentage: clamp it so head+tail can never
+	// exceed MaxRunes (HeadPct=134 used to produce tail=-2 and a slice panic).
+	pct := min(max(cfg.HeadPct, 0), 100)
+	head := cfg.MaxRunes * pct / 100
 	tail := cfg.MaxRunes - head
 	omitted := total - head - tail
 	return string(runes[:head]) + TruncMarker(cfg.Label, head, tail, omitted, true, cfg.Hint) + string(runes[len(runes)-tail:])

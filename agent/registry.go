@@ -90,7 +90,12 @@ func (r *Registry) Tools() api.Tools {
 	return apiTools
 }
 
-func (r *Registry) Execute(ctx context.Context, toolCtx ToolContext, call api.ToolCall) (ToolResult, error) {
+func (r *Registry) Execute(ctx context.Context, toolCtx ToolContext, call api.ToolCall) (result ToolResult, err error) {
+	// A tool panic (nil map, bad index, third-party code) is turned into a tool
+	// error: the model sees "tool crashed" and can retry with different
+	// arguments, while a multi-hour run keeps going.
+	defer RecoverPanic(&err, "tool."+call.Function.Name)
+
 	tool, ok := r.Get(call.Function.Name)
 	if !ok {
 		return ToolResult{}, fmt.Errorf("unknown tool: %s", call.Function.Name)

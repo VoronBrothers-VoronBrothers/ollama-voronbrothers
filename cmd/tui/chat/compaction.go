@@ -62,7 +62,12 @@ func (m *chatModel) startManualCompaction() (tea.Model, tea.Cmd) {
 	}
 	go func() {
 		defer close(events)
-		result, err := compactor.MaybeCompact(runCtx, req)
+		var result coreagent.CompactionResult
+		err := func() (err error) {
+			defer coreagent.RecoverPanic(&err, "tui.compaction")
+			result, err = compactor.MaybeCompact(runCtx, req)
+			return err
+		}()
 		select {
 		case events <- chatCompactDoneMsg{result: result, err: err}:
 		case <-runCtx.Done():

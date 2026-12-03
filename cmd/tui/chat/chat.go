@@ -1437,6 +1437,18 @@ func (m *chatModel) startRunWithMessages(displayInput, historyInput string, newM
 	persistedMessages = append(persistedMessages, slices.Clone(newMessages)...)
 	go func() {
 		defer close(events)
+		// A panic inside the agent must not take down the whole TUI: turn it
+		// into a normal run error, logged to ~/.ollama/agent/crashes, so the
+		// chat stays usable and the trace survives an unattended run.
+		defer func() {
+			if r := recover(); r != nil {
+				panicErr := coreagent.NewPanicError(r, "tui.run")
+				select {
+				case events <- chatRunDoneMsg{err: panicErr, newMessagesPersisted: newMessagesPersisted, persistedMessages: persistedMessages}:
+				case <-runCtx.Done():
+				}
+			}
+		}()
 		result, err := session.Run(runCtx, opts)
 		select {
 		case events <- chatRunDoneMsg{result: result, err: err, newMessagesPersisted: newMessagesPersisted, persistedMessages: persistedMessages}:

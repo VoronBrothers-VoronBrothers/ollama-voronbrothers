@@ -167,6 +167,17 @@ func (s *Session) emit(event Event) error {
 	return errors.Join(errs...)
 }
 
+// emitPanicError reports a recovered panic to the event sinks. It is called
+// from a deferred recover, where emitting must itself be panic-safe: a broken
+// sink would otherwise replace the original crash with a second one.
+func (s *Session) emitPanicError(opts RunOptions, panicErr error) {
+	defer func() { _ = recover() }()
+	if panicErr == nil {
+		return
+	}
+	_ = s.emitIgnoringCanceled(context.Background(), newErrorEvent(newEventMetadata("", opts), panicErr.Error()))
+}
+
 func (s *Session) emitIgnoringCanceled(ctx context.Context, event Event) error {
 	err := s.emit(event)
 	if err != nil && ctx != nil && ctx.Err() != nil {

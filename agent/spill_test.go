@@ -74,3 +74,38 @@ func TestSpillDemo(t *testing.T) {
 	fmt.Println("===================================================================")
 	fmt.Printf("Full content on disk: %s (%d bytes, first and last line intact)\n", saved, len(data))
 }
+
+// Regression: spillToFile is reachable with short content via spillPathFor
+// (budget already exhausted => omittedToolResultWithPointer). It used to slice
+// [:spillPreviewRunes] unconditionally and panicked the whole TUI:
+// "slice bounds out of range [:2000] with capacity 224".
+func TestSpillShortContentDoesNotPanic(t *testing.T) {
+	short := strings.Repeat("x", 201)
+	for _, n := range []int{1, 2, 2000, 2001, 3000} {
+		content := strings.Repeat("ж", n) + short[:min(3, len(short))]
+		preview, path := spillToFile("bash", content)
+		if path == "" {
+			t.Fatalf("n=%d: expected spill path", n)
+		}
+		if !strings.Contains(preview, path) {
+			t.Fatalf("n=%d: preview must name the path:\n%s", n, preview)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("n=%d: spill file missing: %v", n, err)
+		}
+		if string(data) != content {
+			t.Fatalf("n=%d: spill file must hold full content verbatim", n)
+		}
+		os.Remove(path)
+	}
+}
+
+// spillPathFor must stay panic-free for any length.
+func TestSpillPathForShort(t *testing.T) {
+	for _, n := range []int{1, 100, 201, 1999, 2000} {
+		if got := spillPathFor("bash", strings.Repeat("a", n)); got == "" {
+			t.Fatalf("n=%d: expected non-empty path", n)
+		}
+	}
+}
