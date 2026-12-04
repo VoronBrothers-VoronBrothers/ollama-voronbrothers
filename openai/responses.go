@@ -2,11 +2,11 @@ package openai
 
 import (
 	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
-	"math/rand"
 	"strings"
 	"time"
 
@@ -15,6 +15,15 @@ import (
 )
 
 const responsesUnavailableImageNotice = "[This image is unavailable. Attach the image again, or continue without the image.]"
+
+// randomText returns a cryptographically-random hex string of length 2*n.
+func randomText(n int) string {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		return strings.Repeat("a", n*2)
+	}
+	return hex.EncodeToString(b)
+}
 
 // ResponsesContent is a discriminated union for input content types.
 // Concrete types: ResponsesTextContent, ResponsesImageContent,
@@ -1726,7 +1735,7 @@ func (c *ResponsesStreamConverter) processThinking(thinking string) []ResponsesS
 	// Start reasoning item if not started
 	if !c.reasoningStarted {
 		c.reasoningStarted = true
-		c.reasoningItemID = "rs_" + rand.Text()
+		c.reasoningItemID = "rs_" + randomText(8)
 
 		events = append(events, c.newEvent("response.output_item.added", map[string]any{
 			"output_index": c.outputIndex,
@@ -1809,7 +1818,7 @@ func (c *ResponsesStreamConverter) emitFunctionCallEvents(toolCalls []api.ToolCa
 	for i, tc := range converted {
 		outputIndex := c.outputIndex + i
 		if HasToolSearchTool(c.request.Tools) && tc.Function.Name == "tool_search" {
-			itemID := fmt.Sprintf("tsc_%s_%d", rand.Text(), i)
+			itemID := fmt.Sprintf("tsc_%s_%d", randomText(8), i)
 			arguments := toolSearchArguments(tc.Function.Arguments)
 			item := map[string]any{
 				"id":        itemID,
@@ -1839,7 +1848,7 @@ func (c *ResponsesStreamConverter) emitFunctionCallEvents(toolCalls []api.ToolCa
 			)
 			continue
 		}
-		fcItemID := fmt.Sprintf("fc_%s_%d", rand.Text(), i)
+		fcItemID := fmt.Sprintf("fc_%s_%d", randomText(8), i)
 		namespace, name := responsesToolCallName(availableTools, tc.Function.Name)
 
 		toolCallItem := map[string]any{
@@ -2183,9 +2192,9 @@ func (c *ResponsesStreamConverter) processCompletion(r api.ChatResponse) []Respo
 }
 
 func GenerateResponseID() string {
-	return "resp_" + rand.Text()
+	return "resp_" + randomText(12)
 }
 
 func GenerateMessageID() string {
-	return "msg_" + rand.Text()
+	return "msg_" + randomText(12)
 }
