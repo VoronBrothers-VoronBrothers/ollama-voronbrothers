@@ -593,11 +593,25 @@ func (m *chatModel) reloadForNewContext() {
 		}
 	}
 }
+
 // refreshToolsAndSystem rebuilds the tool registry and system prompt after a
 // runtime change (skill or MCP reload) without touching conversation entries.
 func (m *chatModel) refreshToolsAndSystem() {
 	if m.opts.ToolRegistryForModel != nil && m.opts.Model != "" {
-		m.opts.Tools = m.opts.ToolRegistryForModel(m.ctx, m.opts.Model)
+		fresh := m.opts.ToolRegistryForModel(m.ctx, m.opts.Model)
+		// Guard: agentToolsRegistry returns a nil/empty registry when the
+		// model-capability probe fails transiently. Don't clobber a working tool set
+		// with an empty one (would silently drop tools like new_context/alarm mid-session).
+		freshCount, prevCount := 0, 0
+		if fresh != nil {
+			freshCount = len(fresh.Tools())
+		}
+		if m.opts.Tools != nil {
+			prevCount = len(m.opts.Tools.Tools())
+		}
+		if freshCount > 0 || prevCount == 0 {
+			m.opts.Tools = fresh
+		}
 	}
 	if m.opts.SystemPromptForModel != nil {
 		m.opts.SystemPrompt = m.opts.SystemPromptForModel(m.ctx, m.opts.Model, m.opts.Tools, m.opts.ToolsDisabled)
