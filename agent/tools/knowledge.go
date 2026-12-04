@@ -9,6 +9,7 @@ import (
 
 	"github.com/ollama/ollama/agent"
 	"github.com/ollama/ollama/api"
+	"github.com/ollama/ollama/envconfig"
 	knowledge "github.com/ollama/ollama/internal/knowledge"
 )
 
@@ -79,21 +80,36 @@ func (KnowledgeSearch) Execute(_ context.Context, _ agent.ToolContext, args map[
 // Future: replace the single `knowledge.Search` call with a hybrid path that
 // also queries a local embedding model (via /api/embed) and merges BM25 +
 // vector results. The merge/rerank logic will live in internal/knowledge.
+// knowledgeAutoIndexEnabled reports whether the search tool should re-index the
+// knowledge base before each query. Controlled by OLLAMA_KNOWLEDGE_AUTOINDEX:
+// default ON; set 0|no|off|false to skip indexing and reuse the existing index.
+func knowledgeAutoIndexEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(envconfig.Var("OLLAMA_KNOWLEDGE_AUTOINDEX"))) {
+	case "0", "no", "off", "false":
+		return false
+	}
+	return true
+}
+
 func searchKnowledge(dir string, query string) (content string, note string, err error) {
-	st, err := knowledge.IndexStatus(dir)
-	if err != nil {
-		return "", "", fmt.Errorf("check index status: %w", err)
-	}
-
-	if st.Files == 0 {
-		return "Knowledge base is empty. Place .txt/.md files in ~/.ollama/knowledge/ and re-run the search.", "", nil
-	}
-
-	if st.Stale {
-		if _, err := knowledge.Index(dir); err != nil {
-			return "", "", fmt.Errorf("reindex: %w", err)
+	if knowledgeAutoIndexEnabled() {
+		st, err := knowledge.IndexStatus(dir)
+		if err != nil {
+			return "", "", fmt.Errorf("check index status: %w", err)
 		}
-		note = "Knowledge base was just (re)indexed."
+		if st.Files == 0 && st.Chunks == 0 {
+			return "Knowledge base is empty. Place .txt/.md files in ~/.ollama/knowledge/ and re-run the search.", "", nil
+		}
+		// Index first so results always reflect current files on disk.
+		if _, err := knowledge.Index(dir); err != nil {
+			return "", "", fmt.Errorf("index: %w", err)
+		}
+		note = "Knowledge base indexed."
+	} else {
+		st, err := knowledge.IndexStatus(dir)
+		if err == nil && st.Chunks == 0 && st.Files > 0 {
+			return "No index available and OLLAMA_KNOWLEDGE_AUTOINDEX is off — enable auto-indexing (or set it back on) to build the index, then re-run.", "", nil
+		}
 	}
 
 	results, err := knowledge.Search(dir, query, knowledge.MaxChunks)
