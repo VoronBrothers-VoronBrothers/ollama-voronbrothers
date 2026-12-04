@@ -580,6 +580,19 @@ func (m *chatModel) refreshSkillsCatalog() (*coreagent.SkillCatalog, error) {
 	return catalog, nil
 }
 
+// reloadForNewContext refreshes the skill catalog, tool registry (including MCP
+// tools) and system prompt so a context reset picks up any skill/tool/prompt
+// changes made since the last session start. Conversation entries are untouched.
+// Reload failures are non-fatal: the reset proceeds with whatever loaded successfully,
+// mirroring how /skill reload and /mcp reload treat transient errors as warnings.
+func (m *chatModel) reloadForNewContext() {
+	_, _ = m.refreshSkillsCatalog() // refreshes tools + system prompt; falls back to LoadDefaultSkills if the callback is nil
+	if m.opts.ReloadMCPs != nil {
+		if _, err := m.opts.ReloadMCPs(m.ctx); err == nil {
+			m.refreshToolsAndSystem()
+		}
+	}
+}
 // refreshToolsAndSystem rebuilds the tool registry and system prompt after a
 // runtime change (skill or MCP reload) without touching conversation entries.
 func (m *chatModel) refreshToolsAndSystem() {

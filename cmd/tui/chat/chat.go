@@ -489,6 +489,8 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if reset, ok := resetModel.(chatModel); ok {
 				m = reset
 			}
+			// Reload skills, tools (MCP) and the system prompt so the fresh context sees current definitions.
+			m.reloadForNewContext()
 			nextModel, runCmd := m.startRunWithMessages(msg.result.ResetContext, "", []api.Message{{Role: "user", Content: msg.result.ResetContext}}, "", "")
 			return nextModel, tea.Batch(clearCmd, runCmd)
 		}
