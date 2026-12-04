@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"time"
 
 	"github.com/ollama/ollama/api"
 )
@@ -23,6 +24,18 @@ type ToolResult struct {
 	// ResetContext asks the caller to drop the whole conversation and start a
 	// new one with this text as the first user message. The run stops here.
 	ResetContext string
+	// Alarm, when set, schedules a delayed self-message for the model: after
+	// Delay elapses the TUI delivers Message back to the model as a fresh user
+	// message (retrying until it is idle), so a long-running model can "wake up"
+	// later with its own note without blocking on sleep. Non-terminal: the run
+	// continues normally after this tool.
+	Alarm *ToolAlarm
+}
+
+// ToolAlarm carries one scheduled self-message produced by an alarm-style tool.
+type ToolAlarm struct {
+	Message string
+	Delay   time.Duration
 }
 
 type Tool interface {

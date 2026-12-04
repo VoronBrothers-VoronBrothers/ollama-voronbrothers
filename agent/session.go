@@ -68,6 +68,9 @@ type RunResult struct {
 	// ResetContext is set when a tool asked to drop the conversation and
 	// continue with this text as the first message of the new context.
 	ResetContext string
+	// Alarms are scheduled self-messages (alarm tool) for the caller to deliver
+	// back to the model after their delay elapses.
+	Alarms []*ToolAlarm
 }
 
 const (
@@ -95,6 +98,9 @@ type toolBatchResult struct {
 	// resetContext carries the message a reset_context-style tool wants as the
 	// first user message of the new, empty context.
 	resetContext string
+	// alarms are scheduled self-messages (alarm tool) to be delivered back to
+	// the model by the caller after their delay elapses; non-terminal for run.
+	alarms []*ToolAlarm
 }
 
 // toolExecutionStop is the batch-level outcome for a group of tool calls,
@@ -139,6 +145,8 @@ type runState struct {
 	toolRounds             int
 	maxToolRounds          int
 	compactionSkipNotified bool
+
+	alarms []*ToolAlarm
 
 	finish runFinish
 }
@@ -376,6 +384,7 @@ func (s *Session) runToolStep(ctx context.Context, st *runState) error {
 	}
 
 	st.messages = append(st.messages, batch.messages...)
+	st.alarms = append(st.alarms, batch.alarms...)
 	st.toolBatch = &batch
 	st.phase = runPhaseCompact
 	return nil
@@ -442,7 +451,7 @@ func (s *Session) finishRun(ctx context.Context, st *runState) (*RunResult, erro
 			return nil, err
 		}
 	}
-	return &RunResult{Messages: st.messages, Latest: st.latest, WorkingDir: s.WorkingDir, ResetContext: st.finish.resetContext}, st.finish.err
+	return &RunResult{Messages: st.messages, Latest: st.latest, WorkingDir: s.WorkingDir, ResetContext: st.finish.resetContext, Alarms: st.alarms}, st.finish.err
 }
 
 func (s *Session) chatRound(ctx context.Context, runID string, opts RunOptions, messages []api.Message, latest *api.ChatResponse) (api.Message, []api.ToolCall, bool, error) {
@@ -691,6 +700,10 @@ func (s *Session) executeToolCalls(ctx context.Context, runID string, opts RunOp
 		}
 		if err := s.emitIgnoringCanceled(ctx, newToolFinished(meta, "done", call.ID, toolName, eventWorkingDir, args, content, "")); err != nil {
 			return toolBatchResult{}, err
+		}
+		if result.Alarm != nil {
+			// Alarm is non-terminal: schedule the delayed self-message and keep going.
+			batch.alarms = append(batch.alarms, result.Alarm)
 		}
 		if result.ResetContext != "" {
 			// A reset tool ends the whole run: the caller wipes the dialog and

@@ -187,9 +187,11 @@ type chatModel struct {
 	initialAutoSend    bool // one-shot: reset to default after InitialPrompt fires
 	heartbeatMsg       string
 	heartbeatInterval  time.Duration
-	heartbeatCount     int  // HBCOUNT-DEFAULT: лимит сообщений (0=безлимит)
-	pingPongActive     bool // /ping-pong: независимый канал, не трогает heartbeat
-	pingPongCount      int  // сколько pings осталось отправить (старт = pingPongTotal)
+	heartbeatCount     int         // HBCOUNT-DEFAULT: лимит сообщений (0=безлимит)
+	pingPongActive     bool        // /ping-pong: независимый канал, не трогает heartbeat
+	pingPongCount      int         // сколько pings осталось отправить (старт = pingPongTotal)
+	alarms             []chatAlarm // отложенные будильники модели (alarm tool)
+	nextAlarmID        int
 	err                error
 }
 
@@ -418,6 +420,33 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case alarmFiredMsg:
+		idx := -1
+		for i, a := range m.alarms {
+			if a.id == msg.id {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			// stale tick (alarm уже доставлен/удалён) — игнорируем.
+			return m, nil
+		}
+		al := m.alarms[idx]
+		if !m.running && !m.compacting {
+			m.alarms = append(m.alarms[:idx], m.alarms[idx+1:]...)
+			model, cmd := m.startRun(al.message)
+			cm := model.(chatModel)
+			var cmds []tea.Cmd
+			if cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+			cm.entries = append(cm.entries, newChatEntry(chatEntry{role: "info", content: "[alarm] сообщение будильника доставлено"}))
+			return cm, tea.Batch(cmds...)
+		}
+		// модель занята — безопасно откладываем доставку на 2 с и повторяем (паттерн heartbeat/ping-pong)
+		return m, tea.Tick(2*time.Second, func(time.Time) tea.Msg { return msg })
+
 	case chatModelPreloadDoneMsg:
 		if msg.model != "" && msg.model != m.preloadingModel {
 			return m, nil
@@ -493,6 +522,15 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.reloadForNewContext()
 			nextModel, runCmd := m.startRunWithMessages(msg.result.ResetContext, "", []api.Message{{Role: "user", Content: msg.result.ResetContext}}, "", "")
 			return nextModel, tea.Batch(clearCmd, runCmd)
+		}
+		var alarmTicks []tea.Cmd
+		if msg.result != nil {
+			for _, a := range msg.result.Alarms {
+				id := m.nextAlarmID
+				m.nextAlarmID++
+				m.alarms = append(m.alarms, chatAlarm{id: id, message: a.Message})
+				alarmTicks = append(alarmTicks, tea.Tick(a.Delay, func(time.Time) tea.Msg { return alarmFiredMsg{id: id} }))
+			}
 		}
 		wasCanceling := m.status == "canceling"
 		// capture thinking-phase state before it is reset below, so the
@@ -607,6 +645,10 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.status = "error"
 			return m.withFlowTranscriptFlush(nil)
+		}
+		if len(alarmTicks) > 0 {
+			m.status = "alarm set (will wake you later)"
+			return m.withFlowTranscriptFlush(tea.Batch(alarmTicks...))
 		}
 		m.status = "ready"
 		return m.withFlowTranscriptFlush(nil)

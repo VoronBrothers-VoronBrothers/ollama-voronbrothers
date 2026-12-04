@@ -325,6 +325,9 @@ func agentToolsRegistry(ctx context.Context, client *api.Client, modelName strin
 	if envconfig.Var("OLLAMA_AGENT_DISABLE_NEW_CONTEXT") == "" {
 		registry.Register(&agenttools.NewContext{})
 	}
+	if envconfig.Var("OLLAMA_AGENT_DISABLE_ALARM") == "" {
+		registry.Register(&agenttools.Alarm{})
+	}
 
 	mcpsPool.RegisterTo(registry)
 	return registry

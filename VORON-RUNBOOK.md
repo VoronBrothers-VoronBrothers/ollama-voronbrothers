@@ -125,6 +125,7 @@ TUI. Новую переменную добавлять ТОЛЬКО туда; �
 | LAMA_MODEL | ollama-model | дефолтная модель TUI `lama` |
 | BEE_AGENT_MODEL | (обязательна, встроенного дефолта нет) | «мозг» под-агента `bee`/`delegate`; единая точка — `envconfig.BeeBrain()`, отдельно от LAMA_MODEL |
 | OLLAMA_AGENT_DISABLE_WEBSEARCH | 1 | web-инструменты агента выкл — поиск через скилл webq |
+| OLLAMA_AGENT_DISABLE_ALARM | (пусто=ON) | отключить инструмент `alarm` (будильник: отложенное сообщение модели себе); дефолт включён |
 | OLLAMA_WHERE_IS_MY_LLAMA_CPP | /usr/local/lib/ollama (default) | активная сборка llama.cpp (llama-server + ggml *.so); см. §8 |
 | LLAMA_ARG_BATCH / LLAMA_ARG_UBATCH | 1024 / 256 | лимиты батча prompt processing (дефолт 2048/512): короче ядра GPU → защита от watchdog-убийств длинных промптов, см. §9 |
 | GGML_CUDA_DISABLE_GRAPHS | 1 (только в `/etc/ollama/env`) | выключить CUDA graphs: обход Xid 8 / `CUDA error: the launch timed out` на sm_120, см. память `2026-11-29-cuda-launch-timeout-root-cause.md`. В `~/.ollama/env` — закомментирована |

@@ -94,6 +94,16 @@ type heartbeatTickMsg struct{}
 // pingPongTickMsg — тик независимого канала /ping-pong (не пересекается с heartbeat)
 type pingPongTickMsg struct{}
 
+// alarmFiredMsg — сработал отложенный будильник модели: доставить её сообщение
+type chatAlarm struct {
+	id      int
+	message string
+}
+
+type alarmFiredMsg struct {
+	id int
+}
+
 func (m *chatModel) applyAgentEvent(event coreagent.Event) {
 	contextChanged := false
 	m.lastEventAt = time.Now()
