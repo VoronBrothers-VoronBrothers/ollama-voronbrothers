@@ -339,7 +339,11 @@ func agentModelSupportsTools(ctx context.Context, client *api.Client, modelName 
 	}
 	resp, err := client.Show(ctx, &api.ShowRequest{Model: modelName})
 	if err != nil {
-		return false, err
+		// Transient probe failure (server/engine momentarily unavailable, e.g. after an
+		// engine restart) must NOT be read as "model has no tool support": a local tools-
+		// model is stable, so assume supported to avoid wiping the registered tool set.
+		fmt.Fprintf(os.Stderr, "\033[1mwarning:\033[0m capability probe failed (%v); assuming tool support for %s\n", err, modelName)
+		return true, nil
 	}
 	return slices.Contains(resp.Capabilities, model.CapabilityTools), nil
 }

@@ -612,6 +612,9 @@ func (m *chatModel) refreshToolsAndSystem() {
 		if freshCount > 0 || prevCount == 0 {
 			m.opts.Tools = fresh
 		}
+		if fresh == nil || freshCount == 0 {
+			fmt.Fprintf(os.Stderr, "\033[1mwarning:\033[0m tool-registry reload for model %q returned empty (%d tools); keeping previous %d-tool set to avoid dropping registered tools (capability probe likely transient)\n", m.opts.Model, freshCount, prevCount)
+		}
 	}
 	if m.opts.SystemPromptForModel != nil {
 		m.opts.SystemPrompt = m.opts.SystemPromptForModel(m.ctx, m.opts.Model, m.opts.Tools, m.opts.ToolsDisabled)
