@@ -92,7 +92,7 @@ ollama stop; ollama tui lama 'ты продолжаешь задачу, конт
 `bash`, `bash_long`, `read`, `edit`, `write`, `new_context`, `alarm`; для мультимодальных моделей — `view_image`.
 Опционально: `skill` (если есть каталог скиллов), `web_search` / `web_fetch`, MCP-серверы и `delegate`.
 Отключение через переменные окружения, напр. `OLLAMA_AGENT_DISABLE_SHELL`, `OLLAMA_AGENT_DISABLE_WEBSEARCH`,
-`OLLAMA_AGENT_DISABLE_NEW_CONTEXT`, `OLLAMA_AGENT_DISABLE_ALARM`.
+`OLLAMA_AGENT_DISABLE_NEW_CONTEXT`; а инструмент `alarm` управляется переменной `OLLAMA_AGENT_TOOL_ALARM` (`1`=вкл, `0`=выкл).
 
 #### `new_context` — самосброс контекста моделью
 
@@ -119,7 +119,7 @@ ollama stop; ollama tui lama 'ты продолжаешь задачу, конт
 - `alarm(message, delay_minutes)` — сообщение себе + задержка в минутах; оба параметра обязательны.
 - Безопасная доставка: если к моменту срабатывания модель занята (идёт прогон), TUI откладывает
   доставку на 2 с и повторяет, пока агент не станет свободен (тот же паттерн, что у `/heartbeat`/`ping-pong`).
-- Выключение: `OLLAMA_AGENT_DISABLE_ALARM=1` (см. TUI → Service → Effective env vars; группа TUI / AGENT).
+- Управление: `OLLAMA_AGENT_TOOL_ALARM=1` — вкл (дефолт), `OLLAMA_AGENT_TOOL_ALARM=0` — выкл (см. TUI → Service → Effective env vars; группа TUI / AGENT).
 
 #### Личная shell-профиль агента (personal bash profile)
 

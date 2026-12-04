@@ -444,6 +444,24 @@ func Var(key string) string {
 	return sysEnvFilesMap[key]
 }
 
+// ToolEnabled reports whether an opt-in agent tool toggle is ENABLED.
+// Used for variables named OLLAMA_AGENT_TOOL_* whose value 1 means "ON":
+//
+//	"1","true","on","yes"   => enabled
+//	unset ("")             => enabled (feature default-on)
+//	"0","false","no","off" => disabled
+//
+// Any other/unknown value is treated as enabled, so a stray non-zero string
+// never accidentally disables a tool.
+func ToolEnabled(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(Var(key))) {
+	case "0", "false", "no", "off":
+		return false
+	default:
+		return true
+	}
+}
+
 // SourceOf reports which layer supplies the effective value for key under the
 // canonical priority ~/.ollama/env > process env > /etc/ollama/env.
 // It returns "~/.ollama/env", "process env" or "/etc/ollama/env", or ""
