@@ -2476,3 +2476,62 @@ func TestQueuedHintAloneWithoutActivity(t *testing.T) {
 		t.Fatalf("notificationLine = %q, want queued hint", got)
 	}
 }
+
+func TestGroupTimestampLine(t *testing.T) {
+	base := time.Date(2026, 12, 5, 2, 38, 52, 0, time.UTC)
+	at := func(sec int) time.Time { return base.Add(time.Duration(sec) * time.Second) }
+
+	tests := []struct {
+		name  string
+		entry chatEntry
+		want  string
+	}{
+		{
+			name: "range start to last finished tool",
+			entry: chatEntry{role: "tool_group", startedAt: at(0), finishedAt: at(206), tools: []chatEntry{
+				{role: "tool", status: "done", startedAt: at(0), finishedAt: at(15)},
+				{role: "tool", status: "done", startedAt: at(15), finishedAt: at(206)},
+			}},
+			want: "02:38:52 → 02:42:18",
+		},
+		{
+			name: "running tool end is its start time (group still active)",
+			entry: chatEntry{role: "tool_group", startedAt: at(0), tools: []chatEntry{
+				{role: "tool", status: "done", startedAt: at(0), finishedAt: at(15)},
+				{role: "tool", status: "running", startedAt: at(40)},
+			}},
+			want: "02:38:52 → 02:39:32",
+		},
+		{
+			name: "single queued tool shows its start as live end",
+			entry: chatEntry{role: "tool_group", startedAt: at(0), tools: []chatEntry{
+				{role: "tool", status: "queued", startedAt: at(5)},
+			}},
+			want: "02:38:52 → 02:38:57",
+		},
+		{
+			name:  "instant group collapses to single time",
+			entry: chatEntry{role: "tool_group", startedAt: at(10), finishedAt: at(10)},
+			want:  "02:39:02",
+		},
+		{
+			name:  "startedAt fallback when tools lack times",
+			entry: chatEntry{role: "tool_group", startedAt: at(7)},
+			want:  "02:38:59",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := stripANSI(groupTimestampLine(tt.entry))
+			if got != tt.want {
+				t.Fatalf("groupTimestampLine() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+
+	t.Run("empty entry renders nothing", func(t *testing.T) {
+		if got := groupTimestampLine(chatEntry{role: "tool_group"}); got != "" {
+			t.Fatalf("expected empty string for zero times, got %q", got)
+		}
+	})
+}

@@ -641,26 +641,42 @@ func entryTimestampLine(entry chatEntry) string {
 	return chatMetaStyle.Render(entry.startedAt.Format("15:04:05"))
 }
 
-// groupTimestampLine prefers the most recent tool activity time (finishedAt of
-// the last finished tool, else startedAt of a still-running one) so the visible
-// timestamp updates while/after each command in a batch completes.
+// groupTimestampLine renders the tool-group timestamp as a start→end range:
+// "HH:MM:SS → HH:MM:SS". The end is the last finishedAt, else startedAt of the
+// most recent still-running tool; when both ends are unknown it falls back to a
+// single time (entry.startedAt). A range collapses to one value when the two
+// endpoints coincide.
 func groupTimestampLine(entry chatEntry) string {
-	t := entry.finishedAt
-	if t.IsZero() {
+	start := entry.startedAt
+	if start.IsZero() {
+		start = firstToolStartedAt(entry.tools)
+	}
+	end := entry.finishedAt
+	if end.IsZero() && len(entry.tools) > 0 {
 		for i := len(entry.tools) - 1; i >= 0; i-- {
-			if !entry.tools[i].startedAt.IsZero() {
-				t = entry.tools[i].startedAt
+			tool := entry.tools[i]
+			if isToolActiveStatus(tool.status) && !tool.startedAt.IsZero() {
+				end = tool.startedAt
+				break
+			}
+			if !tool.finishedAt.IsZero() {
+				end = tool.finishedAt
 				break
 			}
 		}
 	}
-	if t.IsZero() && !entry.startedAt.IsZero() {
-		t = entry.startedAt
-	}
-	if t.IsZero() {
+	const hhmmss = "15:04:05"
+	switch {
+	case !start.IsZero() && !end.IsZero():
+		if end.Equal(start) {
+			return chatMetaStyle.Render(start.Format(hhmmss))
+		}
+		return chatMetaStyle.Render(start.Format(hhmmss) + " → " + end.Format(hhmmss))
+	case !start.IsZero():
+		return chatMetaStyle.Render(start.Format(hhmmss))
+	default:
 		return ""
 	}
-	return chatMetaStyle.Render(t.Format("15:04:05"))
 }
 
 func renderUserMessageLines(content string, width int) []string {
