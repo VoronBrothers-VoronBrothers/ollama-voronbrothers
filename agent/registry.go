@@ -20,6 +20,9 @@ type ToolResult struct {
 	WorkingDir string
 	// Images are attached to the next user message so a multimodal model can see them.
 	Images []api.ImageData
+	// ResetContext asks the caller to drop the whole conversation and start a
+	// new one with this text as the first user message. The run stops here.
+	ResetContext string
 }
 
 type Tool interface {

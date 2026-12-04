@@ -322,6 +322,9 @@ func agentToolsRegistry(ctx context.Context, client *api.Client, modelName strin
 	if envconfig.Var("OLLAMA_AGENT_DISABLE_DELEGATE") == "" {
 		registry.Register(agenttools.NewDelegate())
 	}
+	if envconfig.Var("OLLAMA_AGENT_DISABLE_NEW_CONTEXT") == "" {
+		registry.Register(&agenttools.NewContext{})
+	}
 
 	mcpsPool.RegisterTo(registry)
 	return registry

@@ -482,6 +482,16 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.withFlowTranscriptRefreshAfter(printedTranscript, printedLines, nil)
 
 	case chatRunDoneMsg:
+		// A tool-driven context reset: wipe the dialog and continue in the same
+		// session with the message the model prepared for itself.
+		if msg.err == nil && msg.result != nil && msg.result.ResetContext != "" {
+			resetModel, clearCmd := m.resetChat("new chat")
+			if reset, ok := resetModel.(chatModel); ok {
+				m = reset
+			}
+			nextModel, runCmd := m.startRunWithMessages(msg.result.ResetContext, "", []api.Message{{Role: "user", Content: msg.result.ResetContext}}, "", "")
+			return nextModel, tea.Batch(clearCmd, runCmd)
+		}
 		wasCanceling := m.status == "canceling"
 		// capture thinking-phase state before it is reset below, so the
 		// token note can say whether reasoning was still running at stop.

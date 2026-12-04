@@ -65,6 +65,9 @@ type RunResult struct {
 	Messages   []api.Message
 	Latest     api.ChatResponse
 	WorkingDir string
+	// ResetContext is set when a tool asked to drop the conversation and
+	// continue with this text as the first message of the new context.
+	ResetContext string
 }
 
 const (
@@ -89,6 +92,9 @@ type toolBatchResult struct {
 	messages  []api.Message
 	stop      toolExecutionStop
 	overflows []toolOutputOverflow
+	// resetContext carries the message a reset_context-style tool wants as the
+	// first user message of the new, empty context.
+	resetContext string
 }
 
 // toolExecutionStop is the batch-level outcome for a group of tool calls,
@@ -100,6 +106,7 @@ type toolExecutionStop string
 const (
 	toolExecutionDenied   toolExecutionStop = "denied"
 	toolExecutionCanceled toolExecutionStop = "canceled"
+	toolExecutionReset    toolExecutionStop = "reset"
 )
 
 const toolExecutionDisabledMessage = "Tool execution disabled."
@@ -140,6 +147,7 @@ type runFinish struct {
 	status         RunStatus
 	ignoreCanceled bool
 	err            error
+	resetContext   string
 }
 
 func (st *runState) finishDone() {
@@ -149,6 +157,13 @@ func (st *runState) finishDone() {
 
 func (st *runState) finishDenied() {
 	st.finish = runFinish{status: RunStatusDenied}
+	st.phase = runPhaseDone
+}
+
+// finishReset ends the run normally but tells the caller to wipe the
+// conversation and continue with resetContext as the only message.
+func (st *runState) finishReset(resetContext string) {
+	st.finish = runFinish{status: RunStatusDone, resetContext: resetContext}
 	st.phase = runPhaseDone
 }
 
@@ -402,6 +417,8 @@ func (s *Session) runCompactionStep(ctx context.Context, st *runState) error {
 		st.finishDenied()
 	case toolExecutionCanceled:
 		st.finishCanceled()
+	case toolExecutionReset:
+		st.finishReset(st.toolBatch.resetContext)
 	default:
 		st.toolRounds++
 		st.assistant = api.Message{}
@@ -425,7 +442,7 @@ func (s *Session) finishRun(ctx context.Context, st *runState) (*RunResult, erro
 			return nil, err
 		}
 	}
-	return &RunResult{Messages: st.messages, Latest: st.latest, WorkingDir: s.WorkingDir}, st.finish.err
+	return &RunResult{Messages: st.messages, Latest: st.latest, WorkingDir: s.WorkingDir, ResetContext: st.finish.resetContext}, st.finish.err
 }
 
 func (s *Session) chatRound(ctx context.Context, runID string, opts RunOptions, messages []api.Message, latest *api.ChatResponse) (api.Message, []api.ToolCall, bool, error) {
@@ -674,6 +691,14 @@ func (s *Session) executeToolCalls(ctx context.Context, runID string, opts RunOp
 		}
 		if err := s.emitIgnoringCanceled(ctx, newToolFinished(meta, "done", call.ID, toolName, eventWorkingDir, args, content, "")); err != nil {
 			return toolBatchResult{}, err
+		}
+		if result.ResetContext != "" {
+			// A reset tool ends the whole run: the caller wipes the dialog and
+			// starts over with the requested message. Later calls of this batch
+			// would be answers to a context that no longer exists.
+			batch.resetContext = result.ResetContext
+			batch.stop = toolExecutionReset
+			return batch, nil
 		}
 		if ctx.Err() != nil {
 			skipped, skipErr := s.skipToolCalls(ctx, runID, opts, calls[i+1:], "Tool execution skipped because the run was canceled.")
