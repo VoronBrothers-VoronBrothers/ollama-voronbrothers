@@ -1064,6 +1064,10 @@ type ListModelResponse struct {
 	ModifiedAt   time.Time          `json:"modified_at"`
 	Size         int64              `json:"size"`
 	Digest       string             `json:"digest"`
+	// [voron] Digest of the model (weights) layer this manifest references.
+	// When several named models share one GGUF blob, their ModelLayerDigest is
+	// identical — that's how /api/tags shows they point at the same file.
+	ModelLayerDigest string         `json:"model_layer_digest,omitempty"`
 	Details      ModelDetails       `json:"details,omitempty"`
 	Capabilities []model.Capability `json:"capabilities,omitempty"`
 }

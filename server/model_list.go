@@ -189,9 +189,12 @@ func describeModelFromManifest(name model.Name, mf *manifest.Manifest, runner st
 		Size:        mf.Size(),
 		Digest:      strings.TrimPrefix(mf.Digest(), "sha256:"),
 		ModifiedAt:  modified,
-		Details: api.ModelDetails{
-			Format:            cfg.ModelFormat,
-			Family:            cfg.ModelFamily,
+	// [voron] Digest of the model (weights) layer — lets `ollama list` show
+	// that several named models share one GGUF blob.
+	ModelLayerDigest: weightsDigest(mf),
+	Details: api.ModelDetails{
+		Format:            cfg.ModelFormat,
+		Family:            cfg.ModelFamily,
 			Families:          append([]string(nil), cfg.ModelFamilies...),
 			ParameterSize:     cfg.ModelType,
 			QuantizationLevel: cfg.FileType,
@@ -225,6 +228,24 @@ func describeModelFromManifest(name model.Name, mf *manifest.Manifest, runner st
 	}
 
 	return summary, nil
+}
+
+// weightsDigest returns the digest of the image.model layer (the GGUF weights
+// blob) referenced by mf, without the sha256: prefix. It is empty when the
+// manifest carries no model layer (e.g. proxyapi stubs). Models created with
+// `ollama create ... from <other>` share this digest — that's how /api/tags
+// shows they point at the same file.
+func weightsDigest(mf *manifest.Manifest) string {
+	if mf == nil {
+		return ""
+	}
+	for _, layer := range mf.Layers {
+		if (layer.MediaType == manifest.MediaTypeImageModel ||
+			strings.Contains(layer.MediaType, "image.model")) && layer.Digest != "" {
+			return strings.TrimPrefix(layer.Digest, "sha256:")
+		}
+	}
+	return ""
 }
 
 func readModelListConfig(mf *manifest.Manifest) (model.ConfigV2, error) {

@@ -614,13 +614,18 @@ func (m chatModel) renderEntryLines(entry chatEntry, body string, width int) []s
 		} else {
 			lines = wrapChatText(body, width)
 		}
+		// Prefer finishedAt so the timestamp reflects when the tool call
+		// actually completed, not just when it started.
 		if ts := entryTimestampLine(entry); ts != "" && len(lines) > 0 {
 			lines = append([]string{ts}, lines...)
 		}
 		return lines
 	case "tool_group":
+		// Tool groups show the time of the LAST tool activity (finishedAt of
+		// the last finished tool, else startedAt of a running one) so a batch
+		// keeps its timestamp fresh instead of freezing at first-tool start.
 		lines := renderToolGroupLines(entry, width)
-		if ts := entryTimestampLine(entry); ts != "" && len(lines) > 0 {
+		if ts := groupTimestampLine(entry); ts != "" && len(lines) > 0 {
 			lines = append([]string{ts}, lines...)
 		}
 		return lines
@@ -634,6 +639,28 @@ func entryTimestampLine(entry chatEntry) string {
 		return ""
 	}
 	return chatMetaStyle.Render(entry.startedAt.Format("15:04:05"))
+}
+
+// groupTimestampLine prefers the most recent tool activity time (finishedAt of
+// the last finished tool, else startedAt of a still-running one) so the visible
+// timestamp updates while/after each command in a batch completes.
+func groupTimestampLine(entry chatEntry) string {
+	t := entry.finishedAt
+	if t.IsZero() {
+		for i := len(entry.tools) - 1; i >= 0; i-- {
+			if !entry.tools[i].startedAt.IsZero() {
+				t = entry.tools[i].startedAt
+				break
+			}
+		}
+	}
+	if t.IsZero() && !entry.startedAt.IsZero() {
+		t = entry.startedAt
+	}
+	if t.IsZero() {
+		return ""
+	}
+	return chatMetaStyle.Render(t.Format("15:04:05"))
 }
 
 func renderUserMessageLines(content string, width int) []string {

@@ -1394,7 +1394,15 @@ func ListHandler(cmd *cobra.Command, args []string) error {
 				modified = "-"
 			}
 
-			data = append(data, []string{m.Name, shortDigest(m.Digest), size, modified})
+			// [voron] When several named models share one GGUF weights layer
+			// (e.g. created via `ollama create ... from <other>`), the ID shows
+			// the shared layer digest so it's visible they reference the same file.
+			id := shortDigest(m.Digest)
+			if m.ModelLayerDigest != "" {
+				id = fmt.Sprintf("%s [%s]", id, shortDigest(m.ModelLayerDigest))
+			}
+
+			data = append(data, []string{m.Name, id, size, modified})
 		}
 	}
 
