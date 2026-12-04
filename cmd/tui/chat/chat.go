@@ -435,13 +435,15 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		al := m.alarms[idx]
 		if !m.running && !m.compacting {
 			m.alarms = append(m.alarms[:idx], m.alarms[idx+1:]...)
-			model, cmd := m.startRun(al.message)
+			deliveryTime := time.Now().Format("2006-01-02 15:04:05")
+			wrappedMessage := fmt.Sprintf("[alarm] доставлено в %s\n%s", deliveryTime, al.message)
+			model, cmd := m.startRun(wrappedMessage)
 			cm := model.(chatModel)
 			var cmds []tea.Cmd
 			if cmd != nil {
 				cmds = append(cmds, cmd)
 			}
-			cm.entries = append(cm.entries, newChatEntry(chatEntry{role: "info", content: "[alarm] сообщение будильника доставлено"}))
+			cm.entries = append(cm.entries, newChatEntry(chatEntry{role: "info", content: fmt.Sprintf("[alarm] сообщение будильника доставлено в %s", deliveryTime)}))
 			return cm, tea.Batch(cmds...)
 		}
 		// модель занята — безопасно откладываем доставку на 2 с и повторяем (паттерн heartbeat/ping-pong)
