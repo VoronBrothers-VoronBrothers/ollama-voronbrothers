@@ -864,6 +864,12 @@ func TestReadNonexistentFile(t *testing.T) {
 	}
 }
 
+// fuzzyEditHint is retained as a thin test/compat wrapper around
+// diagnoseFuzzyEdit, returning only the human hint ("" when none).
+func fuzzyEditHint(content, oldText string) string {
+	return diagnoseFuzzyEdit(content, oldText, fuzzyFixThresholdPct).hint
+}
+
 func TestFuzzyEditHintCloseMatch(t *testing.T) {
 	content := "first line\nfunc Foo(ctx context.Context) {\n\treturn nil\n}\n"
 	hint := fuzzyEditHint(content, "func foo(ctx context.Context) {") // case typo
@@ -1272,5 +1278,64 @@ func TestEditDryRunShowsInsertion(t *testing.T) {
 	got, _ := os.ReadFile(path)
 	if string(got) != "x\n" {
 		t.Fatalf("dry run modified the file: %q", got)
+	}
+}
+func TestDiagnoseFuzzyEditWhitespaceFix(t *testing.T) {
+	// File uses tabs; old_text used spaces — same content otherwise.
+	content := "func main() {\n\tif err != nil {\n\t\treturn err\n\t}\n}\n"
+	oldText := "func main() {\n  if err != nil {\n    return err\n  }\n}"
+	// threshold below the measured similarity (84%): pure whitespace diffs are
+	// offered as fixes even when overall similarity is moderate.
+	diag := diagnoseFuzzyEdit(content, oldText, 80)
+	if diag.fix == "" {
+		t.Fatalf("expected whitespace auto-fix, got %+v", diag)
+	}
+	if !diag.whitespaceFix {
+		t.Fatalf("expected whitespaceFix=true, got %+v", diag)
+	}
+	if diag.fix != "func main() {\n\tif err != nil {\n\t\treturn err\n\t}\n}" {
+		t.Fatalf("fix = %q, want file's exact tabbed text", diag.fix)
+	}
+	// The suggested fix must actually match the content exactly.
+	spans, _ := locateEditSpans(content, diag.fix)
+	if len(spans) != 1 {
+		t.Fatalf("fix does not uniquely match: %d spans", len(spans))
+	}
+}
+
+func TestDiagnoseFuzzyEditWhitespaceFixBelowThreshold(t *testing.T) {
+	content := "aaaa\nbbbb\ncccc\n"
+	oldText := "xxxx\nyyyy\nzzzz" // no similarity at all
+	diag := diagnoseFuzzyEdit(content, oldText, fuzzyFixThresholdPct)
+	if diag.fix != "" || diag.hint != "" {
+		t.Fatalf("expected empty diagnostics, got %+v", diag)
+	}
+}
+
+func TestDiagnoseFuzzyEditRealDiffNotOfferedAsFix(t *testing.T) {
+	content := "line one\nreal content here\nline three\n"
+	oldText := "line one\nWRONG CONTENT HERE\nline three\n" // real difference, not whitespace
+	diag := diagnoseFuzzyEdit(content, oldText, fuzzyFixThresholdPct)
+	if diag.fix != "" {
+		t.Fatalf("real diff must not be offered as whitespace fix: %+v", diag)
+	}
+	if diag.hint == "" || !strings.Contains(diag.hint, "first difference") {
+		t.Fatalf("expected divergence hint for real diff, got %q", diag.hint)
+	}
+}
+
+func TestEditNotFoundErrorSuggestsWhitespaceFix(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "note.txt")
+	body := "\tthis is a long indented line of text here\n\tand another long line with more words ok\n"
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := editNotFoundError(path, 0, 1, body, "this is a long indented line of text here\nand another long line with more words ok") // missing leading tab
+	if err == nil || !strings.Contains(err.Error(), "whitespace-only mismatch") {
+		t.Fatalf("err = %v, want whitespace-fix suggestion", err)
+	}
+	if !strings.Contains(err.Error(), "whitespace-only mismatch") {
+		t.Fatalf("suggestion should quote the real lines, err = %v", err)
 	}
 }

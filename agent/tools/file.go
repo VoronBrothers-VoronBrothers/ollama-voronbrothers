@@ -855,23 +855,41 @@ func editNotFoundError(path string, editIndex, totalEdits int, content, oldText 
 		subject = fmt.Sprintf("edits[%d].old_text", editIndex)
 	}
 	msg := subject + " was not found in " + path
-	if hint := fuzzyEditHint(content, oldText); hint != "" {
-		msg += "; " + hint
+	diag := diagnoseFuzzyEdit(content, oldText, fuzzyFixThresholdPct)
+	if diag.fix != "" && diag.whitespaceFix {
+		// The only difference is per-line whitespace: suggest the exact text.
+		msg += fmt.Sprintf("; whitespace-only mismatch — retry with this exact old_text:\n%s", indentRunes(diag.fix, 2))
+	} else if diag.hint != "" {
+		msg += "; " + diag.hint
 	}
 	return fmt.Errorf("%s", msg)
 }
 
-// fuzzyEditHint builds a short diagnostic for an oldText that was not found in
-// content: where the closest matching region starts (1-based line), how
-// similar it is, and where the two texts first diverge. Returns "" when no
-// close match exists or the work budget runs out, so callers fall back to the
-// plain "not found" message.
-func fuzzyEditHint(content, oldText string) string {
+// fuzzyFixThresholdPct is the minimum similarity (percent) at which a near
+// match that differs only in whitespace is offered as an auto-fix.
+const fuzzyFixThresholdPct = 90
+
+// fuzzyEditResult is the outcome of locating oldText with diagnostics: an
+// optional whitespace-only fix that makes the edit applicable as-is, plus a
+// human hint when even that fails.
+type fuzzyEditResult struct {
+	fix           string // non-empty: replace old_text with this exact text to succeed
+	hint          string // human-readable "closest match" diagnostic ("" if none)
+	whitespaceFix bool   // fix differs from oldText only in whitespace
+}
+
+// diagnoseFuzzyEdit analyses a failed exact/trim match of oldText against
+// content. Priority:
+//  1. If some window is >= threshold similar and differs ONLY by trailing or
+//     leading whitespace per line, return it as an auto-fixable replacement —
+//     callers can retry the edit verbatim (fix) without re-reading the file.
+//  2. Otherwise return a hint pointing at the closest region and first diff.
+func diagnoseFuzzyEdit(content, oldText string, threshold int) fuzzyEditResult {
 	wantLines := strings.Split(strings.TrimSuffix(oldText, "\n"), "\n")
 	haveLines := strings.Split(strings.TrimSuffix(content, "\n"), "\n")
 	n := len(wantLines)
 	if n == 0 || len(haveLines) < n {
-		return ""
+		return fuzzyEditResult{}
 	}
 	wantStr := strings.Join(wantLines, "\n")
 
@@ -885,24 +903,29 @@ func fuzzyEditHint(content, oldText string) string {
 			bestDist = d
 			bestIdx = i
 			if bestDist == 0 {
-				break // exact match; caller would have found it already, but be safe
+				break
 			}
 		}
 	}
 	if bestIdx < 0 {
-		return ""
+		return fuzzyEditResult{}
 	}
 	window := strings.Join(haveLines[bestIdx:bestIdx+n], "\n")
 	maxLen := max(len([]rune(wantStr)), len([]rune(window)))
 	if maxLen == 0 || bestDist >= maxLen {
-		return ""
+		return fuzzyEditResult{}
 	}
 	pct := (100 * (maxLen - bestDist)) / maxLen
-	if pct < 50 { // not close enough to be useful
-		return ""
+
+	// Case 1: whitespace-only mismatch -> offer the file's exact lines.
+	if pct >= threshold && onlyWhitespaceDiffers(wantLines, haveLines[bestIdx:bestIdx+n]) {
+		return fuzzyEditResult{fix: window, whitespaceFix: true}
+	}
+	if pct < 50 { // not close enough to be useful as a hint
+		return fuzzyEditResult{}
 	}
 
-	// Locate the first divergence: line by line, then code point by code point.
+	// Case 2: locate first divergence for the hint.
 	for j := 0; j < n; j++ {
 		wl, hl := wantLines[j], haveLines[bestIdx+j]
 		if wl == hl {
@@ -921,10 +944,27 @@ func fuzzyEditHint(content, oldText string) string {
 		if k < len(rh) {
 			got = fmt.Sprintf("%q", truncRunes(string(rh[k:]), 50))
 		}
-		return fmt.Sprintf("closest match starts at line %d (%d%% similar); first difference near file line %d: expected %s, found %s",
-			bestIdx+1, pct, bestIdx+j+1, exp, got)
+		return fuzzyEditResult{hint: fmt.Sprintf("closest match starts at line %d (%d%% similar); first difference near file line %d: expected %s, found %s",
+			bestIdx+1, pct, bestIdx+j+1, exp, got)}
 	}
-	return ""
+	return fuzzyEditResult{}
+}
+
+// onlyWhitespaceDiffers reports whether two equal-length line slices differ
+// solely in leading/trailing whitespace on every line.
+func onlyWhitespaceDiffers(want, have []string) bool {
+	if len(want) != len(have) {
+		return false
+	}
+	for i := range want {
+		if strings.TrimSpace(want[i]) == strings.TrimSpace(have[i]) && want[i] == have[i] {
+			continue // identical line: fine
+		}
+		if strings.TrimSpace(want[i]) != strings.TrimSpace(have[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // levDistance computes Levenshtein distance between a and b (code points)
@@ -972,6 +1012,12 @@ func levDistance(a, b string, limit int, budget int, ops *int) int {
 // truncRunes limits s to n code points, appending an ellipsis when truncated.
 func lineAt(content string, offset int) int {
 	return strings.Count(content[:offset], "\n") + 1
+}
+
+// indentRunes prefixes every line of s with n spaces (for error messages).
+func indentRunes(s string, n int) string {
+	pad := strings.Repeat(" ", n)
+	return pad + strings.ReplaceAll(strings.TrimSuffix(s, "\n"), "\n", "\n"+pad)
 }
 
 func truncRunes(s string, n int) string {
