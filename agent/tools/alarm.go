@@ -54,9 +54,13 @@ func (t *Alarm) Execute(_ context.Context, _ agent.ToolContext, args map[string]
 	}
 	delay := time.Duration(math.Round(delayMin * float64(time.Minute)))
 
+	now := time.Now()
+	arrival := now.Add(delay)
 	content := fmt.Sprintf(
-		"Alarm set: your message will come back to you in %s and let you continue. Finish the rest of this turn now.\n> %s",
-		humanDuration(delay), truncate(message, 500),
+		"Alarm set at %s (local current time). Your message will be delivered back to you around %s (~%s from now). This is only a setup acknowledgement, NOT your scheduled message arriving — finish the rest of this turn and stop; the real message comes later.",
+		now.Format("2006-01-02 15:04:05"),
+		arrival.Format("2006-01-02 15:04:05"),
+		humanDuration(delay),
 	)
 	return agent.ToolResult{
 		Content: content,
@@ -92,11 +96,4 @@ func humanDuration(d time.Duration) string {
 	default:
 		return fmt.Sprintf("%.0f s", d.Seconds())
 	}
-}
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "…"
 }
