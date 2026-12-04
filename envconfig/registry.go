@@ -6,18 +6,44 @@ import (
 	"strings"
 )
 
-// The registry in this file is THE single place where global environment
-// variables of this fork are declared. Everything else derives from it:
+// The registry in this file is THE single source of truth for the fork's
+// global environment variables. Everything else derives from it:
 //
 //   - AsMap()          — values + descriptions for TUI "Effective env vars",
 //                        CLI help and warnings (map form, for lookups by name);
-//   - Specs()          — ordered metadata (sections, samples, comments) for the
-//                        TUI table order and for the env-file reference;
+//   - Specs()          — ordered metadata (sections, samples, comments) that set
+//                        the TUI table order and the generated env-file reference;
 //   - envFileTemplate — the reference text written to /etc/ollama/env or
 //                        ~/.ollama/env (TUI → Service → Recreate env vars).
 //
-// To add a variable: add one VarSpec entry here. Do not keep separate lists —
-// the tests in reference_template_test.go fail when the template drifts behind.
+// -----------------------------------------------------------------------------
+// HOW TO ADD A NEW GLOBAL VARIABLE (checklist)
+// -----------------------------------------------------------------------------
+// 1) Declare it HERE: add one spec(...)/VarSpec entry in the right sectionOrder
+//    group. This single registration is enough to make the variable appear in:
+//      - TUI menu item "Service" → submenu "Effective env vars" (the table is
+//        built from Specs(), so a new spec shows up automatically with its
+//        effective value + winning source layer),
+//      - CLI help / warnings, and
+//      - the regenerated ~/.ollama/env reference ("Recreate env vars").
+//    No separate lists to maintain: tests in reference_template_test.go fail if
+//    the generated template drifts behind AsMap()/Specs().
+//
+// 2) Persist a documented (commented-out, so it never overrides /etc/ollama/env)
+//    line with its semantics into BOTH env files, next to related variables:
+//      - ~/.ollama/env   (user override; higher priority than the system file),
+//      - /etc/ollama/env (system default; read by systemd via EnvironmentFile).
+//    Keep it commented so "Recreate env vars" does not silently change behaviour.
+//
+// 3) Rebuild both binaries and install them atomically:
+//        scripts/voron-build.sh          # see VORON-RUNBOOK.md §3-4
+//    Then self-restart the TUI (new konsole window); restart `ollama serve` only
+//    if a daemon-read variable changed.
+//
+// Semantics tip: prefer "empty/unset = default" for on/off switches so an unset
+// var keeps built-in behaviour; treat {0,no,off,false} as the explicit OFF set
+// (see OLLAMA_BASH_PERSONAL / OLLAMA_KNOWLEDGE_AUTOINDEX). Note some toggles are
+// DISABLE_-style and invert this — check the consuming code before documenting.
 
 // section describes one group of variables in the env-file reference.
 type section struct {
