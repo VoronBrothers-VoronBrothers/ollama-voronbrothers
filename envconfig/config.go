@@ -173,18 +173,27 @@ func Remotes() []string {
 	return r
 }
 
+// BoolWithDefault returns a reader for a boolean env var with an explicit
+// default. Uses Go's strconv.ParseBool grammar (case-insensitive after
+// trimming spaces):
+//
+//	true:  1, t, true
+//	false: 0, f, false, off
+//
+// Note: "on"/"yes" are NOT accepted by ParseBool and yield the default.
+// Empty value means unset and also yields the default. An invalid value
+// never silently enables a feature: it falls back to defaultValue.
 func BoolWithDefault(k string) func(defaultValue bool) bool {
 	return func(defaultValue bool) bool {
-		if s := Var(k); s != "" {
-			b, err := strconv.ParseBool(s)
-			if err != nil {
-				return true
-			}
-
-			return b
+		s := Var(k)
+		if s == "" {
+			return defaultValue
 		}
-
-		return defaultValue
+		b, err := strconv.ParseBool(strings.ToLower(strings.TrimSpace(s)))
+		if err != nil {
+			return defaultValue
+		}
+		return b
 	}
 }
 
@@ -223,6 +232,8 @@ var (
 	// (per-layer token embeddings) from disk instead of loading them fully
 	// into RAM/VRAM: llama-server gets --lazy-mode on and the table is pinned
 	// to CPU storage via -ot per_layer_token_embd=CPU.
+	// Off unless set to 1/t/true (ParseBool grammar, case-insensitive);
+	// 0/f/false/off disable; invalid values fall back to off.
 	EngramEmbedLazyMode = Bool("OLLAMA_ENGRAM_EMBED_LAZY_MODE_ENABLED")
 	// NoHistory disables readline history.
 	NoHistory = Bool("OLLAMA_NOHISTORY")

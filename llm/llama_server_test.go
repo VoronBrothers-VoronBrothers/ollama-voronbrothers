@@ -2114,6 +2114,105 @@ func TestAppendFlashAttentionArgs(t *testing.T) {
 	}
 }
 
+func TestAppendEngramLazyModeArgs(t *testing.T) {
+	const lazyArgs = "OLLAMA_ENGRAM_EMBED_LAZY_MODE_ENABLED"
+
+	// HOME is redirected for the whole test: envconfig.Var() gives
+	// ~/.ollama/env priority over the process env, so without this the
+	// machine-wide user env file could shadow the values under test.
+	// HOME must be set BEFORE any envconfig call caches the env files.
+	t.Setenv("HOME", t.TempDir())
+	if os.Getenv("HOME") == "" {
+		t.Fatal("HOME must be set")
+	}
+
+	tests := []struct {
+		name string
+		env  string
+		set  bool
+		want []string
+	}{
+		{
+			name: "unset disables lazy mode",
+			want: []string{"base"},
+		},
+		{
+			name: "empty disables lazy mode",
+			set:  true,
+			env:  "",
+			want: []string{"base"},
+		},
+		{
+			name: "zero disables lazy mode",
+			set:  true,
+			env:  "0",
+			want: []string{"base"},
+		},
+		{
+			name: "false disables lazy mode",
+			set:  true,
+			env:  "false",
+			want: []string{"base"},
+		},
+		{
+			name: "off disables lazy mode",
+			set:  true,
+			env:  "off",
+			want: []string{"base"},
+		},
+		{
+			name: "invalid value disables lazy mode (never silently enables)",
+			set:  true,
+			env:  "random",
+			want: []string{"base"},
+		},
+		{
+			name: "one enables lazy mode",
+			set:  true,
+			env:  "1",
+			want: []string{"base", "--lazy-mode", "on", "-ot", "per_layer_token_embd=CPU"},
+		},
+		{
+			name: "true enables lazy mode",
+			set:  true,
+			env:  "true",
+			want: []string{"base", "--lazy-mode", "on", "-ot", "per_layer_token_embd=CPU"},
+		},
+		{
+			name: "TRUE enables lazy mode (case-insensitive)",
+			set:  true,
+			env:  "TRUE",
+			want: []string{"base", "--lazy-mode", "on", "-ot", "per_layer_token_embd=CPU"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Reset the variable for this subtest: clear first, then set
+			// the value under test. t.Setenv restores the old state after.
+			t.Setenv(lazyArgs, "")
+			os.Unsetenv(lazyArgs)
+			if tt.set {
+				t.Setenv(lazyArgs, tt.env)
+			}
+
+			got := appendEngramLazyModeArgs([]string{"base"})
+			if !slices.Equal(got, tt.want) {
+				t.Fatalf("appendEngramLazyModeArgs = %v, want %v ", got, tt.want)
+			}
+		})
+	}
+
+	t.Run("appends after existing params without duplicates", func(t *testing.T) {
+		t.Setenv(lazyArgs, "1")
+		got := appendEngramLazyModeArgs([]string{"base", "--load-mode", "dio"})
+		want := []string{"base", "--load-mode", "dio", "--lazy-mode", "on", "-ot", "per_layer_token_embd=CPU"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("appendEngramLazyModeArgs = %v, want %v", got, want)
+		}
+	})
+}
+
 func TestAppendMainGPUArgs(t *testing.T) {
 	tests := []struct {
 		name string

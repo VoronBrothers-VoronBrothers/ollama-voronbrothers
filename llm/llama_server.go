@@ -454,9 +454,7 @@ func startLlamaServer(launch llamaServerLaunchConfig, out io.Writer) (cmd *exec.
 	// Engram/PLE lazy loading: read the per-layer token embedding table from
 	// disk on demand instead of fully loading it. Gated by
 	// OLLAMA_ENGRAM_EMBED_LAZY_MODE_ENABLED (unset/false = off).
-	if envconfig.EngramEmbedLazyMode() {
-		params = append(params, "--lazy-mode", "on", "-ot", "per_layer_token_embd=CPU")
-	}
+	params = appendEngramLazyModeArgs(params)
 
 	// KV cache type
 	if launch.kvCacheType != "" {
@@ -682,6 +680,17 @@ func LlamaServerFlashAttention(gpus []ml.DeviceInfo) ml.FlashAttentionType {
 		return ml.FlashAttentionDisabled
 	}
 	return ml.FlashAttentionAuto
+}
+
+// appendEngramLazyModeArgs appends the llama-server flags that enable lazy
+// loading of the engram/PLE per-layer token embedding table: the table is read
+// from disk on demand instead of being fully loaded into RAM/VRAM. Gated by
+// OLLAMA_ENGRAM_EMBED_LAZY_MODE_ENABLED (unset/false = off, no flags).
+func appendEngramLazyModeArgs(params []string) []string {
+	if envconfig.EngramEmbedLazyMode() {
+		return append(params, "--lazy-mode", "on", "-ot", "per_layer_token_embd=CPU")
+	}
+	return params
 }
 
 func appendFlashAttentionArgs(params []string, gpus []ml.DeviceInfo) []string {

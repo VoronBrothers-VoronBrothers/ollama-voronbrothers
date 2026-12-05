@@ -188,9 +188,21 @@ func TestBool(t *testing.T) {
 		"false": false,
 		"1":     true,
 		"0":     false,
-		// invalid values
-		"random":    true,
-		"something": true,
+		// case-insensitive and trimmed (env files may contain stray spaces)
+		"TRUE":   true,
+		"True":   true,
+		" TrUE ": true,
+		"FALSE":  false,
+		" Off ":  false,
+		// off-style word disables (ParseBool accepts "off")
+		"off": false,
+		// "ON" is not in ParseBool's grammar -> invalid -> default false
+		"ON": false,
+		// invalid values fall back to the default (false), never silently enable
+		"random":    false,
+		"something": false,
+		"yes":       false,
+		"no":        false,
 	}
 
 	for k, v := range cases {
@@ -201,6 +213,26 @@ func TestBool(t *testing.T) {
 			}
 		})
 	}
+
+	// BoolWithDefault must return defaultValue for unset and invalid values.
+	t.Run("BoolWithDefault default true", func(t *testing.T) {
+		withDefault := BoolWithDefault("OLLAMA_BOOL")
+		os.Unsetenv("OLLAMA_BOOL")
+		if !withDefault(true) {
+			t.Error("unset: expected default true")
+		}
+		t.Setenv("OLLAMA_BOOL", "random")
+		if !withDefault(true) {
+			t.Error("invalid: expected default true")
+		}
+		if withDefault(false) {
+			t.Error("invalid: expected default false")
+		}
+		t.Setenv("OLLAMA_BOOL", "0")
+		if withDefault(true) {
+			t.Error("0 must disable even when default is true")
+		}
+	})
 }
 
 func TestUint(t *testing.T) {
