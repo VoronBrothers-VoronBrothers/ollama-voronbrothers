@@ -37,6 +37,9 @@
 | `~/.ollama/external_system_prompt.md` | Короткий универсальный системный промпт (EN) |
 | `~/.ollama/chats/` | Пустая папка для `/save` |
 | `~/.ollama/knowledge/` | Пустая папка для RAG-документов |
+| `~/.ollama/agent/` | Личный профиль агента: `rc.sh` + `history` (создаётся при первом `bash`, см. ниже) |
+| `~/.ollama/subagent/` | Профиль субагентов: общий `rc.sh` + `history` + `chats_subagent/` (создаётся при первом `bee`, см. ниже) |
+| `~/.ollama/external_prompts/` | Per-model system prompts внешних моделей: `<provider>/<model>.md` + `README.md` (создаётся при первом старте сервера) |
 
 ### Команды CLI: `run` устарел → `chat`
 
