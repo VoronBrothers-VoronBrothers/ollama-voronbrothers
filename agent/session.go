@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -15,6 +16,7 @@ import (
 
 	"github.com/ollama/ollama/api"
 	"github.com/ollama/ollama/cmd/config"
+	"github.com/ollama/ollama/envconfig"
 	"github.com/ollama/ollama/internal/modelref"
 )
 
@@ -84,6 +86,13 @@ const (
 	toolOutputFullOmissionPrefix      = "[tool output truncated: output omitted because the context is full;"
 	toolOutputTruncationHint          = "Use a narrower command, line range, or search query if more detail is needed."
 )
+
+// newContextHintSuffix is appended to pre-compaction notices when the
+// new_context tool is available and OLLAMA_AGENT_COMPACT_NEW_CONTEXT_HINT is
+// on: it tells the model it may hand its context over via new_context before
+// the history gets compacted. The post-compaction summary notice is NOT
+// modified — after compaction there is nothing to hand over.
+const newContextHintSuffix = " Before the context is compacted further, you may call the new_context tool to hand over your context: pass a message with the paths to the files and notes you still need, and the session will continue with a fresh context containing only that message."
 
 type toolOutputOverflow struct {
 	toolName   string
@@ -854,6 +863,12 @@ func (s *Session) maybeCompact(ctx context.Context, runID string, opts RunOption
 	if trigger != "" {
 		// Пресейв: глобальный сейв JSON диалога перед компакцией (/predsave-compaction).
 		PredsaveDialogBeforeCompaction(req.Model, req.SystemPrompt, req.Messages)
+		// Подсказка про new_context: контекст скоро будет сжат — даём модели
+		// шанс передать контекст (пути к нужным файлам) через new_context до сжатия.
+		if hint := s.newContextHint(); hint != "" {
+			req.Messages = append(slices.Clone(req.Messages), api.Message{Role: "user", Content: hint})
+			req.ContinueTask = true
+		}
 		s.emitCompactionStarted(runID, opts, trigger)
 	}
 	result, err := s.Compactor.MaybeCompact(ctx, req)
@@ -862,7 +877,7 @@ func (s *Session) maybeCompact(ctx context.Context, runID string, opts RunOption
 			if trigger == "" {
 				trigger = CompactionTriggerError
 			}
-			s.emitCompactionSkipped(runID, opts, trigger, result.Reason)
+			s.emitCompactionSkipped(runID, opts, trigger, s.withNewContextHint(result.Reason))
 			skipNotified = true
 		}
 		return messages, skipNotified, nil
@@ -872,7 +887,7 @@ func (s *Session) maybeCompact(ctx context.Context, runID string, opts RunOption
 			if trigger == "" {
 				trigger = CompactionTriggerDue
 			}
-			s.emitCompactionSkipped(runID, opts, trigger, result.Reason)
+			s.emitCompactionSkipped(runID, opts, trigger, s.withNewContextHint(result.Reason))
 			skipNotified = true
 		}
 		return messages, skipNotified, nil
@@ -906,6 +921,30 @@ func (s *Session) compactionRequest(runID string, opts RunOptions, messages []ap
 
 func (s *Session) emitCompactionStarted(runID string, opts RunOptions, trigger CompactionTrigger) {
 	_ = s.emit(newCompactionStarted(newEventMetadata(runID, opts), trigger))
+}
+
+// newContextHint reports whether the new_context tool is registered and the
+// OLLAMA_AGENT_COMPACT_NEW_CONTEXT_HINT toggle is on. Used to gate the
+// pre-compaction hint that lets the model hand its context over before the
+// history is compacted.
+func (s *Session) newContextHint() string {
+	if s == nil || !envconfig.ToolEnabled("OLLAMA_AGENT_COMPACT_NEW_CONTEXT_HINT") {
+		return ""
+	}
+	if _, ok := s.Tools.Get("new_context"); !ok {
+		return ""
+	}
+	return newContextHintSuffix
+}
+
+// withNewContextHint appends the new_context hint to a compaction notice when
+// the tool is available and the toggle is on. The post-compaction summary is
+// never modified — only pre-compaction notices carry the hint.
+func (s *Session) withNewContextHint(reason string) string {
+	if hint := s.newContextHint(); hint != "" {
+		return strings.TrimSpace(reason) + hint
+	}
+	return reason
 }
 
 func (s *Session) emitCompactionSkipped(runID string, opts RunOptions, trigger CompactionTrigger, reason string) {

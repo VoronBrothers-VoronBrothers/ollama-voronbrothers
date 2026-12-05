@@ -2349,3 +2349,144 @@ func TestUpsertToolCalls(t *testing.T) {
 		t.Fatalf("no-ID duplicate reported fresh: %v", fresh)
 	}
 }
+
+// --- new_context hint in pre-compaction notices -----------------------------
+
+type newContextStubTool struct{}
+
+func (newContextStubTool) Name() string        { return "new_context" }
+func (newContextStubTool) Description() string { return "stub" }
+func (newContextStubTool) Schema() api.ToolFunction {
+	return api.ToolFunction{Name: "new_context", Parameters: api.ToolFunctionParameters{Type: "object"}}
+}
+func (newContextStubTool) Execute(context.Context, ToolContext, map[string]any) (ToolResult, error) {
+	return ToolResult{Content: "stub"}, nil
+}
+
+func TestSessionNewContextHintInjectedIntoCompactionRequest(t *testing.T) {
+	args := api.NewToolCallFunctionArguments()
+	client := &fakeClient{
+		responses: [][]api.ChatResponse{
+			{{Message: api.Message{Role: "assistant", ToolCalls: []api.ToolCall{{
+				ID: "call-1", Function: api.ToolCallFunction{Name: "large_tool", Arguments: args},
+			}}}}},
+			{{Message: api.Message{Role: "assistant", Content: "summary"}}},
+			{{Message: api.Message{Role: "assistant", Content: "done"}}},
+		},
+	}
+	registry := &Registry{}
+	registry.Register(largeTool{})
+	registry.Register(newContextStubTool{})
+	compactor := &recordingCompactor{}
+	session := &Session{
+		Client:        client,
+		Tools:         registry,
+		ApprovalState: approvalStateForTest(true, nil),
+		Compactor:     compactor,
+	}
+
+	// Tiny context window forces compaction after the tool result.
+	if _, err := session.Run(context.Background(), RunOptions{
+		Model:       "model",
+		Options:     map[string]any{"num_ctx": 200},
+		NewMessages: []api.Message{{Role: "user", Content: "use a tool"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(compactor.requests) == 0 {
+		t.Fatal("compactor was not called")
+	}
+	found := false
+	for _, req := range compactor.requests {
+		for _, msg := range req.Messages {
+			if strings.Contains(msg.Content, "new_context") && strings.Contains(msg.Content, "hand over your context") {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatal("pre-compaction request messages do not carry the new_context hint")
+	}
+}
+
+func TestSessionNewContextHintOmittedWhenToolUnavailable(t *testing.T) {
+	args := api.NewToolCallFunctionArguments()
+	client := &fakeClient{
+		responses: [][]api.ChatResponse{
+			{{Message: api.Message{Role: "assistant", ToolCalls: []api.ToolCall{{
+				ID: "call-1", Function: api.ToolCallFunction{Name: "large_tool", Arguments: args},
+			}}}}},
+			{{Message: api.Message{Role: "assistant", Content: "summary"}}},
+			{{Message: api.Message{Role: "assistant", Content: "done"}}},
+		},
+	}
+	registry := &Registry{}
+	registry.Register(largeTool{}) // no new_context registered
+	compactor := &recordingCompactor{}
+	session := &Session{
+		Client:        client,
+		Tools:         registry,
+		ApprovalState: approvalStateForTest(true, nil),
+		Compactor:     compactor,
+	}
+
+	if _, err := session.Run(context.Background(), RunOptions{
+		Model:       "model",
+		Options:     map[string]any{"num_ctx": 200},
+		NewMessages: []api.Message{{Role: "user", Content: "use a tool"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, req := range compactor.requests {
+		for _, msg := range req.Messages {
+			if strings.Contains(msg.Content, "hand over your context") {
+				t.Fatal("new_context hint leaked into compaction request without the tool")
+			}
+		}
+	}
+}
+
+func TestSessionNewContextHintAppendedToSkippedNotice(t *testing.T) {
+	t.Setenv("OLLAMA_AGENT_COMPACT_NEW_CONTEXT_HINT", "1")
+	registry := &Registry{}
+	registry.Register(newContextStubTool{})
+	events := &recordingEventSink{}
+	session := &Session{
+		EventSinks: []EventSink{events},
+		Tools:      registry,
+		Compactor:  &recordingCompactor{}, // Due=true, Compacted=false → skipped path
+	}
+
+	// Drive maybeCompact directly: compactor reports Due but does not compact.
+	_, _, err := session.maybeCompact(context.Background(), "run-1", RunOptions{Model: "model"},
+		[]api.Message{{Role: "user", Content: "hi"}}, api.ChatResponse{}, 0, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	found := false
+	for _, ev := range events.events {
+		if ev.Type == EventCompactionSkipped && strings.Contains(ev.Content, "new_context") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("skipped notice missing the new_context hint: %#v", events.events)
+	}
+}
+
+func TestSessionNewContextHintRespectsEnvToggle(t *testing.T) {
+	t.Setenv("OLLAMA_AGENT_COMPACT_NEW_CONTEXT_HINT", "0")
+	registry := &Registry{}
+	registry.Register(newContextStubTool{})
+	session := &Session{Tools: registry}
+	if got := session.newContextHint(); got != "" {
+		t.Fatalf("hint returned with toggle off: %q", got)
+	}
+	t.Setenv("OLLAMA_AGENT_COMPACT_NEW_CONTEXT_HINT", "1")
+	if got := session.newContextHint(); !strings.Contains(got, "new_context") {
+		t.Fatalf("hint missing with toggle on: %q", got)
+	}
+}
