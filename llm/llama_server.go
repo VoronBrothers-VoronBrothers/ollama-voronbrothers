@@ -451,6 +451,13 @@ func startLlamaServer(launch llamaServerLaunchConfig, out io.Writer) (cmd *exec.
 
 	params = appendLoadModeArgs(params, launch.opts, launch.gpus)
 
+	// Engram/PLE lazy loading: read the per-layer token embedding table from
+	// disk on demand instead of fully loading it. Gated by
+	// OLLAMA_ENGRAM_EMBED_LAZY_MODE_ENABLED (unset/false = off).
+	if envconfig.EngramEmbedLazyMode() {
+		params = append(params, "--lazy-mode", "on", "-ot", "per_layer_token_embd=CPU")
+	}
+
 	// KV cache type
 	if launch.kvCacheType != "" {
 		params = append(params, "--cache-type-k", launch.kvCacheType, "--cache-type-v", launch.kvCacheType)

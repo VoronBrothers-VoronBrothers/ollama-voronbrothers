@@ -219,6 +219,11 @@ var (
 	DebugLogRequests = Bool("OLLAMA_DEBUG_LOG_REQUESTS")
 	// KvCacheType is the quantization type for the K/V cache.
 	KvCacheType = String("OLLAMA_KV_CACHE_TYPE")
+	// EngramEmbedLazyMode enables on-demand reading of engram/PLE tensors
+	// (per-layer token embeddings) from disk instead of loading them fully
+	// into RAM/VRAM: llama-server gets --lazy-mode on and the table is pinned
+	// to CPU storage via -ot per_layer_token_embd=CPU.
+	EngramEmbedLazyMode = Bool("OLLAMA_ENGRAM_EMBED_LAZY_MODE_ENABLED")
 	// NoHistory disables readline history.
 	NoHistory = Bool("OLLAMA_NOHISTORY")
 	// NoPrune disables pruning of model blobs on startup.

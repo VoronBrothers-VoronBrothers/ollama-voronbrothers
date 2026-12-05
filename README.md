@@ -442,6 +442,13 @@ TUI: пункт меню **Service** — сервисные операции.
 - **Effective env vars** — таблица ВСЕХ глобальных переменных (список из `envconfig.AsMap()`) с **актуальным effective-значением** и меткой **источника победителя**: `[~/.ollama/env]`, `[process env]`, `[/etc/ollama/env]` или `[default]` (явно не задан — действует встроенный дефолт). Пустые значения показываются как `<empty>`. Скролл ↑/↓ и PgUp/PgDn, назад esc. Строка-предупреждение: значения соответствуют текущему процессу TUI; демон может держать старые до рестарта.
 - Полнота справочника защищена тестом `envconfig/reference_template_test.go` (сверка с `envconfig.AsMap()`).
 
+### Engram/PLE lazy loading (`OLLAMA_ENGRAM_EMBED_LAZY_MODE_ENABLED`)
+
+Для моделей с огромными n-gram engram-таблицами (Qwen4, DeepSeek V4-подобные) таблица `per_layer_token_embd` (PLE) может занимать десятки GB. Когда переменная включена (`1`), fork добавляет llama-server флаги `--lazy-mode on -ot per_layer_token_embd=CPU` — таблица остаётся в GGUF-файле на SSD, а её строки читаются по требованию, экономя VRAM/RAM. По умолчанию выключено.
+- Файл: `~/.ollama/env` (закомментировано: `#OLLAMA_ENGRAM_EMBED_LAZY_MODE_ENABLED=1`), аналог в `/etc/ollama/env`.
+- TUI: **Service** → **Effective env vars** — переменная видна в таблице (группа GPU / VRAM) с effective-значением и источником.
+- Справочник справляется из единого реестра `envconfig/registry.go` (секция GPU / VRAM).
+
 ### База знаний (RAG)
 
 Каталог `~/.ollama/knowledge/` для документов (`.txt`, `.md`, **`.pdf`** — извлечение через `pdftotext`).
