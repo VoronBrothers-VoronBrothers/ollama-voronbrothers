@@ -1339,3 +1339,59 @@ func TestEditNotFoundErrorSuggestsWhitespaceFix(t *testing.T) {
 		t.Fatalf("suggestion should quote the real lines, err = %v", err)
 	}
 }
+
+// TestEditSoftensWhitespaceOnlyMismatch verifies the safety property: when the
+// ONLY difference is trailing spaces, locateEdit's trim fallback matches and the
+// edit applies with a soft note. The replacement text is inserted verbatim (the
+// tool never re-indents new_text), so this test asserts exactly that contract —
+// no corruption of neighbours outside the matched span.
+func TestEditSoftensWhitespaceOnlyMismatch(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "code.go")
+	body := "func run(v int) error { \n\tif v > 0 { \n\t\treturn nil \n\t} \n\treturn errZero \n}\n"
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldText := "if v > 0 {\n\t\treturn nil\n\t}\n\treturn errZero"
+	result, err := (&Edit{}).Execute(context.Background(), agent.ToolContext{WorkingDir: dir}, map[string]any{
+		"path": "code.go",
+		"edits": []any{map[string]any{
+			"old_text": oldText,
+			"new_text": "if v <= 0 {\n\t\treturn errZero\n\t}\n\treturn nil",
+		}},
+	})
+	if err != nil {
+		t.Fatalf("edit should apply despite trailing-space drift, got err = %v", err)
+	}
+	if !strings.Contains(result.Content, "ignoring indentation") && !strings.Contains(result.Content, "differed only in indentation") {
+		t.Fatalf("expected a whitespace note, got %q", result.Content)
+	}
+	content, _ := os.ReadFile(path)
+	want := "func run(v int) error { \nif v <= 0 {\n\t\treturn errZero\n\t}\n\treturn nil\n}\n"
+	if string(content) != want {
+		t.Fatalf("file = %q, want %q", content, want)
+	}
+}
+
+func TestEditAutoFixStillFailsOnRealDifference(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "note.txt")
+	body := "line one\nreal content here\nline three\n"
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := (&Edit{}).Execute(context.Background(), agent.ToolContext{WorkingDir: dir}, map[string]any{
+		"path": "note.txt",
+		"edits": []any{map[string]any{
+			"old_text": "line one\nWRONG CONTENT HERE\nline three",
+			"new_text": "replaced",
+		}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("real diff must still error, got %v", err)
+	}
+	content, _ := os.ReadFile(path)
+	if string(content) != body {
+		t.Fatal("file must stay unchanged on real mismatch")
+	}
+}

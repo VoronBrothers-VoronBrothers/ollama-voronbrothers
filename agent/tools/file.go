@@ -262,6 +262,7 @@ func (e *Edit) execute(ctx context.Context, toolCtx agent.ToolContext, args map[
 	var updated string
 	replacements := 0
 	var matched []editMatch
+	autoFixed := make(map[int]bool) // edit indexes recovered via whitespace auto-fix
 	var validationErrors []string
 	var failureCodes []string
 	if replaceAll {
@@ -286,6 +287,25 @@ func (e *Edit) execute(ctx context.Context, toolCtx agent.ToolContext, args map[
 		matched = make([]editMatch, 0, len(edits))
 		for i, edit := range edits {
 			offset, length, count, whitespace := locateEdit(content, edit.OldText)
+			autoFixCount := -1 // >=0: fuzzy fix matched this many times (ambiguity check)
+			if count == 0 {
+				// Auto-fix: when the closest region differs only in per-line
+				// leading/trailing whitespace AND matches uniquely, retry with
+				// the file's exact text instead of bouncing an error back.
+				if diag := diagnoseFuzzyEdit(content, edit.OldText, fuzzyFixThresholdPct); diag.fix != "" && diag.whitespaceFix {
+					fOffset, fLength, fCount, _ := locateEdit(content, diag.fix)
+					autoFixCount = fCount
+					if fCount == 1 {
+						offset, length, count, whitespace = fOffset, fLength, 1, true
+						autoFixed[i] = true
+					}
+				}
+			}
+			if autoFixCount > 1 {
+				validationErrors = append(validationErrors, editAmbiguousError(path, i, len(edits), autoFixCount, matchStartLines(content, edits[i].OldText), matchContexts(content, edits[i].OldText)).Error())
+				failureCodes = append(failureCodes, editCodeAmbiguous)
+				continue
+			}
 			if count == 0 {
 				validationErrors = append(validationErrors, editNotFoundError(path, i, len(edits), content, edit.OldText).Error())
 				failureCodes = append(failureCodes, editCodeNotFound)
@@ -370,7 +390,10 @@ func (e *Edit) execute(ctx context.Context, toolCtx agent.ToolContext, args map[
 	}
 	var notes []string
 	for _, m := range matched {
-		if m.whitespace {
+		if autoFixed[m.editIndex] {
+			stats.whitespace = true
+			notes = append(notes, fmt.Sprintf("edits[%d] old_text differed only in indentation; applied with the file's exact whitespace (at line %d)", m.editIndex, lineAt(content, m.offset)))
+		} else if m.whitespace {
 			stats.whitespace = true
 			notes = append(notes, fmt.Sprintf("edits[%d] matched after ignoring indentation/trailing whitespace (at line %d)", m.editIndex, lineAt(content, m.offset)))
 		}
@@ -917,8 +940,11 @@ func diagnoseFuzzyEdit(content, oldText string, threshold int) fuzzyEditResult {
 	}
 	pct := (100 * (maxLen - bestDist)) / maxLen
 
-	// Case 1: whitespace-only mismatch -> offer the file's exact lines.
-	if pct >= threshold && onlyWhitespaceDiffers(wantLines, haveLines[bestIdx:bestIdx+n]) {
+	// Case 1: whitespace-only mismatch -> offer the file's exact lines. The
+	// similarity threshold does not apply here: a pure indentation/trailing-space
+	// drift is safe to auto-fix regardless of how short or repetitive the block is,
+	// and uniqueness is enforced by the caller (locateEdit must match exactly once).
+	if onlyWhitespaceDiffers(wantLines, haveLines[bestIdx:bestIdx+n]) {
 		return fuzzyEditResult{fix: window, whitespaceFix: true}
 	}
 	if pct < 50 { // not close enough to be useful as a hint
