@@ -187,7 +187,7 @@ var specRegistry = []VarSpec{
 		func() any { return KvCacheType() }),
 	spec("OLLAMA_ENGRAM_EMBED_LAZY_MODE_ENABLED", "GPU / VRAM",
 		"Read engram/PLE tensors (per-layer token embeddings) on demand from disk instead of RAM/VRAM", "1",
-		"Engram/PLE lazy loading: when on, llama-server starts with --lazy-mode on and\n-ot per_layer_token_embd=CPU, so the big n-gram embedding table stays on the\nmodel file (SSD) and its rows are read on demand. Saves VRAM/RAM on models\nwith engram tables (Qwen4, DeepSeek V4-like). Off by default.",
+		"Engram/PLE lazy loading: when on, llama-server starts with --lazy-mode on,\nso the big n-gram embedding table stays on the model file (SSD) and its rows\nare read on demand. Saves VRAM/RAM on models with engram tables (Qwen4,\nDeepSeek V4-like). No -ot override is added on purpose: a user tensor override\nmakes llama.cpp --fit abort and OOM (ggml-org/llama.cpp#27872). Off by default.",
 		func() any { return EngramEmbedLazyMode() }),
 	spec("OLLAMA_GPU_OVERHEAD", "GPU / VRAM",
 		"Reserve a portion of VRAM per GPU (bytes)", "0",

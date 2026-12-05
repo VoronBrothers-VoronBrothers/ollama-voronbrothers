@@ -444,7 +444,8 @@ TUI: пункт меню **Service** — сервисные операции.
 
 ### Engram/PLE lazy loading (`OLLAMA_ENGRAM_EMBED_LAZY_MODE_ENABLED`)
 
-Для моделей с огромными n-gram engram-таблицами (Qwen4, DeepSeek V4-подобные) таблица `per_layer_token_embd` (PLE) может занимать десятки GB. Когда переменная включена (`1`), fork добавляет llama-server флаги `--lazy-mode on -ot per_layer_token_embd=CPU` — таблица остаётся в GGUF-файле на SSD, а её строки читаются по требованию, экономя VRAM/RAM. По умолчанию выключено.
+Для моделей с огромными n-gram engram-таблицами (Qwen4, DeepSeek V4-подобные) таблица `per_layer_token_embd` (PLE) может занимать десятки GB. Когда переменная включена (`1`), fork добавляет llama-server флаг `--lazy-mode on` — таблица остаётся в GGUF-файле на SSD, а её строки читаются по требованию, экономя VRAM/RAM. Флаг `-ot per_layer_token_embd=CPU` намеренно НЕ добавляется: user-set tensor override ломает llama.cpp `--fit` (abort → OOM, ggml-org/llama.cpp#27872), а без него fit сам корректно размещает модель, и lazy-таблица всё равно не попадает в VRAM. По умолчанию выключено.
+- Грамматика значения (bool-переменные fork'а, `envconfig.BoolWithDefault`): вкл = `1`/`t`/`true`, выкл = `0`/`f`/`false`/`off` (регистр и пробелы не важны). **`on`/`yes` НЕ распознаются** и дают дефолт; любая опечатка тоже даёт дефолт (выключено) — опечатка в env-файле не может молча включить фичу.
 - Файл: `~/.ollama/env` (закомментировано: `#OLLAMA_ENGRAM_EMBED_LAZY_MODE_ENABLED=1`), аналог в `/etc/ollama/env`.
 - TUI: **Service** → **Effective env vars** — переменная видна в таблице (группа GPU / VRAM) с effective-значением и источником.
 - Справочник справляется из единого реестра `envconfig/registry.go` (секция GPU / VRAM).

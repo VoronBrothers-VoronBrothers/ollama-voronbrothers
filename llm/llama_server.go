@@ -686,9 +686,17 @@ func LlamaServerFlashAttention(gpus []ml.DeviceInfo) ml.FlashAttentionType {
 // loading of the engram/PLE per-layer token embedding table: the table is read
 // from disk on demand instead of being fully loaded into RAM/VRAM. Gated by
 // OLLAMA_ENGRAM_EMBED_LAZY_MODE_ENABLED (unset/false = off, no flags).
+//
+// No -ot per_layer_token_embd=CPU here on purpose: a user-set tensor override
+// makes llama.cpp's --fit abort ("tensor_buft_overrides already set by user",
+// ggml-org/llama.cpp#27872) and the fitter then walks into an unbounded GPU
+// allocation that OOMs on small VRAM. The table is a lazy-read tensor either
+// way and never lands in VRAM without the override; --fit places everything
+// else on its own (verified 2026-12-05 with llama-server b12977 on the split
+// Qwen4-35B-A3B GGUF: --lazy-mode on alone loads, table resident 0 GB).
 func appendEngramLazyModeArgs(params []string) []string {
 	if envconfig.EngramEmbedLazyMode() {
-		return append(params, "--lazy-mode", "on", "-ot", "per_layer_token_embd=CPU")
+		return append(params, "--lazy-mode", "on")
 	}
 	return params
 }

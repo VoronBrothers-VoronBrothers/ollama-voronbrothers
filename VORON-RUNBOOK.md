@@ -126,7 +126,7 @@ TUI. Новую переменную добавлять ТОЛЬКО туда; �
 | BEE_AGENT_MODEL | (обязательна, встроенного дефолта нет) | «мозг» под-агента `bee`/`delegate`; единая точка — `envconfig.BeeBrain()`, отдельно от LAMA_MODEL |
 | OLLAMA_AGENT_DISABLE_WEBSEARCH | 1 | web-инструменты агента выкл — поиск через скилл webq |
 | OLLAMA_AGENT_TOOL_ALARM | 1=вкл, 0=выкл (дефолт вкл) | переключатель инструмента `alarm` (будильник: отложенное сообщение модели себе); `1`=включено, `0`=выключено |
-| OLLAMA_ENGRAM_EMBED_LAZY_MODE_ENABLED | 1=вкл (дефолт выкл) | lazy-чтение engram/PLE (per_layer_token_embd) с SSD: llama-server получает `--lazy-mode on -ot per_layer_token_embd=CPU` (Qwen4 и др.) |
+| OLLAMA_ENGRAM_EMBED_LAZY_MODE_ENABLED | 1=вкл (дефолт выкл) | lazy-чтение engram/PLE (per_layer_token_embd) с SSD: llama-server получает `--lazy-mode on` (Qwen4 и др.). `-ot ...=CPU` не добавляется — ломает --fit (#27872) |
 | OLLAMA_WHERE_IS_MY_LLAMA_CPP | /usr/local/lib/ollama (default) | активная сборка llama.cpp (llama-server + ggml *.so); см. §8 |
 | LLAMA_ARG_BATCH / LLAMA_ARG_UBATCH | 1024 / 256 | лимиты батча prompt processing (дефолт 2048/512): короче ядра GPU → защита от watchdog-убийств длинных промптов, см. §9 |
 | GGML_CUDA_DISABLE_GRAPHS | 1 (только в `/etc/ollama/env`) | выключить CUDA graphs: обход Xid 8 / `CUDA error: the launch timed out` на sm_120, см. память `2026-11-29-cuda-launch-timeout-root-cause.md`. В `~/.ollama/env` — закомментирована |
@@ -135,6 +135,13 @@ TUI. Новую переменную добавлять ТОЛЬКО туда; �
 После правки `/etc/ollama/env`: `sudo systemctl daemon-reload && sudo systemctl restart ollama`
 (TUI подхватит при следующем старте, self-restart). Для разового override без правки файла:
 `LAMA_MODEL=xyz lama`, `OLLAMA_HOST=127.0.0.1:11435 ollama serve` и т.п.
+
+**Грамматика bool-переменных fork'а** (`envconfig.BoolWithDefault`, коммит 3e3b7ddb1):
+вкл = `1`/`t`/`true`, выкл = `0`/`f`/`false`/`off` (регистр и обрамляющие пробелы не важны).
+`on`/`yes` НЕ распознаются и дают дефолт. Любая не распознанная строка → дефолт
+(раньше — молча `true`/вкл; опечатка в env-файле больше не может включить фичу).
+Действует на все bool-переменные: OLLAMA_FLASH_ATTENTION, OLLAMA_GO_TEMPLATE,
+OLLAMA_VULKAN, OLLAMA_IGPU_ENABLE, OLLAMA_CORS и др.
 
 **Не делать:** export OLLAMA_*/LAMA_* в `.zshrc`/`.bashrc` — это второй источник правды
 (прецедент 10.11: LAMA_MODEL жила в zshrc, а drop-in'ов TUI не видел).

@@ -2170,19 +2170,19 @@ func TestAppendEngramLazyModeArgs(t *testing.T) {
 			name: "one enables lazy mode",
 			set:  true,
 			env:  "1",
-			want: []string{"base", "--lazy-mode", "on", "-ot", "per_layer_token_embd=CPU"},
+			want: []string{"base", "--lazy-mode", "on"},
 		},
 		{
 			name: "true enables lazy mode",
 			set:  true,
 			env:  "true",
-			want: []string{"base", "--lazy-mode", "on", "-ot", "per_layer_token_embd=CPU"},
+			want: []string{"base", "--lazy-mode", "on"},
 		},
 		{
 			name: "TRUE enables lazy mode (case-insensitive)",
 			set:  true,
 			env:  "TRUE",
-			want: []string{"base", "--lazy-mode", "on", "-ot", "per_layer_token_embd=CPU"},
+			want: []string{"base", "--lazy-mode", "on"},
 		},
 	}
 
@@ -2206,7 +2206,7 @@ func TestAppendEngramLazyModeArgs(t *testing.T) {
 	t.Run("appends after existing params without duplicates", func(t *testing.T) {
 		t.Setenv(lazyArgs, "1")
 		got := appendEngramLazyModeArgs([]string{"base", "--load-mode", "dio"})
-		want := []string{"base", "--load-mode", "dio", "--lazy-mode", "on", "-ot", "per_layer_token_embd=CPU"}
+		want := []string{"base", "--load-mode", "dio", "--lazy-mode", "on"}
 		if !slices.Equal(got, want) {
 			t.Fatalf("appendEngramLazyModeArgs = %v, want %v", got, want)
 		}

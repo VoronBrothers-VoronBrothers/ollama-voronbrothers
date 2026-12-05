@@ -230,8 +230,8 @@ var (
 	KvCacheType = String("OLLAMA_KV_CACHE_TYPE")
 	// EngramEmbedLazyMode enables on-demand reading of engram/PLE tensors
 	// (per-layer token embeddings) from disk instead of loading them fully
-	// into RAM/VRAM: llama-server gets --lazy-mode on and the table is pinned
-	// to CPU storage via -ot per_layer_token_embd=CPU.
+	// into RAM/VRAM: llama-server gets --lazy-mode on (no -ot override: a user
+	// tensor override makes llama.cpp --fit abort and OOM, #27872).
 	// Off unless set to 1/t/true (ParseBool grammar, case-insensitive);
 	// 0/f/false/off disable; invalid values fall back to off.
 	EngramEmbedLazyMode = Bool("OLLAMA_ENGRAM_EMBED_LAZY_MODE_ENABLED")
