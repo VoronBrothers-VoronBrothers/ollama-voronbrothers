@@ -258,6 +258,104 @@ func TestLoadInvalidConfig(t *testing.T) {
 	}
 }
 
+// The Claude/Cursor-style "mcpServers" object must parse too: names come
+// from the map keys, command/args/env/url from the entry.
+func TestLoadMCPServersMapFormat(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "mcp.json")
+	body := `{
+		"mcpServers": {
+			"unity": {"command": "node", "args": ["/srv/unity.js"]},
+			"files": {"command": "npx", "args": ["-y", "server-filesystem"], "env": {"HOME": "/home/voron"}}
+		},
+		"require_approval": false
+	}`
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("mcpServers config rejected: %v", err)
+	}
+	if len(cfg.Servers) != 2 {
+		t.Fatalf("servers = %d, want 2", len(cfg.Servers))
+	}
+	byName := map[string]ServerConfig{}
+	for _, s := range cfg.Servers {
+		byName[s.Name] = s
+	}
+	u := byName["unity"]
+	if u.Command != "node" || len(u.Args) != 1 || u.Args[0] != "/srv/unity.js" {
+		t.Fatalf("unity = %+v", u)
+	}
+	f := byName["files"]
+	if f.Env["HOME"] != "/home/voron" {
+		t.Fatalf("env not parsed: %+v", f)
+	}
+	if cfg.Approval() != false {
+		t.Fatal("require_approval=false should disable approval")
+	}
+}
+
+// An entry may override the map-key name with its own "name" field.
+func TestLoadMCPServersMapNameOverride(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mcp.json")
+	body := `{"mcpServers": {"key1": {"name": "real-name", "url": "http://localhost:1234"}}}`
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("config rejected: %v", err)
+	}
+	if len(cfg.Servers) != 1 || cfg.Servers[0].Name != "real-name" {
+		t.Fatalf("servers = %+v, want name override to real-name", cfg.Servers)
+	}
+}
+
+// Malformed shapes must fail loudly instead of silently loading zero servers.
+func TestLoadBadShapes(t *testing.T) {
+	cases := []string{
+		`[]`,                              // top-level array
+		`{"servers": {}}`,                 // servers as object
+		`{"mcpServers": []}`,              // mcpServers as array
+		`{"mcpServers": {"a": {}}}`,       // no command/url
+		`{"servers": [`,                   // truncated
+	}
+	for _, body := range cases {
+		path := filepath.Join(t.TempDir(), "mcp.json")
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(path); err == nil {
+			t.Errorf("config %q should be rejected", body)
+		}
+	}
+}
+
+// The native "servers" array keeps its order; unknown top-level keys are
+// ignored for forward compatibility.
+func TestLoadNativeFormatOrderAndUnknownKeys(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mcp.json")
+	body := `{
+		"future_key": {"x": 1},
+		"servers": [
+			{"name": "first", "command": "a"},
+			{"name": "second", "command": "b"}
+		]
+	}`
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("config rejected: %v", err)
+	}
+	if len(cfg.Servers) != 2 || cfg.Servers[0].Name != "first" || cfg.Servers[1].Name != "second" {
+		t.Fatalf("servers = %+v, want [first second]", cfg.Servers)
+	}
+}
+
 type fakeTool struct{ n string }
 
 func (f fakeTool) Name() string             { return f.n }
