@@ -264,7 +264,11 @@ func agentDefaultSystemPromptWithWorkingDir(now time.Time, modelName string, wor
 	parts := []string{
 		"Current date: " + date + ".",
 	}
-	parts = append(parts, "Current working directory: discover with pwd.")
+	if strings.TrimSpace(workingDir) != "" {
+		parts = append(parts, "Current working directory: "+workingDir+" (mutable; cd within the session supersedes this path).")
+	} else {
+		parts = append(parts, "Current working directory: discover with pwd.")
+	}
 	return strings.Join(parts, "\n")
 }
 
