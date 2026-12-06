@@ -99,9 +99,19 @@ func TestHibernateZeroDelayWakesViaWatcher(t *testing.T) {
 		t.Fatalf("content should describe immediate wake: %q", res.Content)
 	}
 	// This is a unit test: cancel the sleep so the watcher exits on its own.
-	// (The .sh may already be gone — TARGET=now means it wakes at once and
-	// removes itself; deleting a missing file is not an error.)
-	_ = os.Remove(snapPath)
+	// Deleting the snapshot trips the watcher's cancel gate, which then removes
+	// its own .sh (for wake=0 it may instead fire instantly and relaunch —
+	// either way the files must not outlive the test).
+	if err := os.Remove(snapPath); err != nil {
+		t.Fatalf("cannot remove snapshot: %v", err)
+	}
+	waitFor(t, 5*time.Second, func() bool {
+		_, err := os.Stat(scripts[0])
+		return os.IsNotExist(err)
+	})
+	if _, err := os.Stat(scripts[0]); !os.IsNotExist(err) {
+		t.Fatalf("watcher script not cleaned up after cancel: %v", err)
+	}
 }
 
 func TestHibernateNegativeDelayNoWatcher(t *testing.T) {
@@ -140,6 +150,19 @@ func TestHibernateWritesSnapshotAndResult(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
 	tool := &Hibernate{}
+	// This is a unit test, but wake_after_minutes=60 means the watcher sleeps
+	// an hour — it MUST NOT be spawned for real. Swap in a no-op and restore:
+	// otherwise every run leaves a detached .sh in /tmp (the old behaviour).
+	realSpawn := spawnHibernateWatcher
+	spawnedScripts := 0
+	spawnHibernateWatcher = func(dir string, snap hibernateSnapshot, workDir string) error {
+		spawnedScripts++
+		// Materialise the script WITHOUT executing it so assertions below still
+		// see the generated watcher; cancel gate never runs (no process).
+		return writeWatcherScriptOnly(dir, snap, workDir)
+	}
+	t.Cleanup(func() { spawnHibernateWatcher = realSpawn })
+
 	res, err := tool.Execute(context.Background(), agent.ToolContext{Model: "test-model", WorkingDir: dir}, map[string]any{
 		"wake_note":          "task X at step 3, file /tmp/x.txt",
 		"wake_after_minutes": 60,
@@ -190,6 +213,9 @@ func TestHibernateWritesSnapshotAndResult(t *testing.T) {
 	}
 	if !strings.Contains(string(script), "tui") {
 		t.Fatal("watcher script should relaunch via tui")
+	}
+	if spawnedScripts != 1 {
+		t.Fatalf("spawnHibernateWatcher called %d times, want 1", spawnedScripts)
 	}
 }
 
@@ -261,5 +287,17 @@ func TestValidHibernateID(t *testing.T) {
 	}
 	if ValidHibernateID("") {
 		t.Fatal("empty accepted")
+	}
+}
+
+// waitFor polls cond until it holds or the timeout expires (test cleanup).
+func waitFor(t *testing.T, d time.Duration, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(d)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 }

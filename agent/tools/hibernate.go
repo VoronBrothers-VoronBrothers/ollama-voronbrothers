@@ -257,7 +257,23 @@ func markHibernateInPs(modelName string) {
 //     hibernate-<timestamp> when tmux is available and requested, otherwise
 //     in the background with output appended to <id>.log;
 //  5. removes its own script (the snapshot is consumed by the TUI at startup).
-func spawnHibernateWatcher(dir string, snap hibernateSnapshot, workDir string) error {
+// This variable allows tests to inject a stub instead of spawning real
+// detached watchers (a real one with wake_after_minutes=60 would sleep an hour
+// in /tmp long after the test ends).
+var spawnHibernateWatcher = func(dir string, snap hibernateSnapshot, workDir string) error {
+	script := filepath.Join(dir, snap.scriptName())
+	content, err := renderHibernateWatcherScript(snap)
+	if err != nil {
+		return err
+	}
+	return writeWatcherScriptAndStart(script, content, workDir)
+}
+
+// renderHibernateWatcherScript builds the bash watcher text for a snapshot.
+// Split out of spawnHibernateWatcher so tests can materialise (and inspect)
+// the script without starting a detached process.
+func renderHibernateWatcherScript(snap hibernateSnapshot) (string, error) {
+	dir := HibernateDir()
 	snapPath := filepath.Join(dir, snap.fileName())
 	script := filepath.Join(dir, snap.scriptName())
 	logPath := filepath.Join(dir, snap.ID+".log")
@@ -328,12 +344,31 @@ func spawnHibernateWatcher(dir string, snap hibernateSnapshot, workDir string) e
 	}
 	b.WriteString("rm -f \"$SCRIPT\"\n")
 
-	if err := os.WriteFile(script, []byte(b.String()), 0o755); err != nil {
+	return b.String(), nil
+}
+
+// writeWatcherScriptOnly materialises a watcher script WITHOUT starting it.
+// Test helper: lets unit tests assert on the generated script while guaranteeing
+// no detached process outlives the test run (the real one sleeps for wake_after_minutes).
+func writeWatcherScriptOnly(dir string, snap hibernateSnapshot, _ string) error {
+	script := filepath.Join(dir, snap.scriptName())
+	content, err := renderHibernateWatcherScript(snap)
+	if err != nil {
 		return err
 	}
+	return os.WriteFile(script, []byte(content), 0o755)
+}
 
+// writeWatcherScriptAndStart writes the script and launches it detached (setsid),
+// so it survives the TUI quitting microseconds later.
+func writeWatcherScriptAndStart(script, content, workDir string) error {
+	if err := os.WriteFile(script, []byte(content), 0o755); err != nil {
+		return err
+	}
 	cmd := exec.Command("/bin/bash", script)
-	cmd.Dir = workDir
+	if workDir != "" {
+		cmd.Dir = workDir
+	}
 	if runtime.GOOS != "windows" {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	}
