@@ -431,6 +431,16 @@ func EnvFileTemplate() string {
 #
 # This file is GENERATED from envconfig/registry.go — do not hand-edit the
 # list of variables in the template, add a VarSpec there instead.
+#
+# RULE (single source of truth): when you add or change a global variable,
+# register it ONCE as a VarSpec in envconfig/registry.go, then make sure an
+# ACTIVE copy lives in BOTH env files — this user reference (~/.ollama/env)
+# and the system config (/etc/ollama/env). Never declare a variable only in
+# a shell rc file or a systemd drop-in: those layers are invisible to the TUI.
+# Verify it took effect in the built-in table:
+#   TUI → Service (menu item 3) → Effective env vars (sub-item 2)
+# — every registered var must show there with its effective value and the
+# winning source layer ([~/.ollama/env] / [process env] / [/etc/ollama/env]).
 # =====================================================================
 `)
 

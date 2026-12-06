@@ -99,6 +99,18 @@ sudo cp /usr/local/bin/lama-<версия>.bak   /usr/local/bin/lama   && sudo c
 TUI. Новую переменную добавлять ТОЛЬКО туда; отдельные списки не заводить —
 `envconfig/reference_template_test.go` падает при расхождении.
 
+**RULE (added 2026-12-06, дублируется в шапке генерируемого справочника):**
+новою глобальную переменную registering'им ОДИН раз как `VarSpec` в
+`envconfig/registry.go`, затем АКТИВНАЯ копия — В ОБИХ env-файлах:
+`~/.ollama/env` (user reference, высший приоритет) и `/etc/ollama/env`
+(системный слой, читается демоном через `EnvironmentFile=`).
+Никаких объявлений в `.bashrc`/`.zshrc` и systemd drop-in'ах — эти слои
+TUI не видит (прецедент 10.11: LAMA_MODEL жила в zshrc). Verify it took
+effect: **TUI → Service (пункт меню 3) → Effective env vars (подпункт 2)** —
+каждая зарегистрированная переменная обязана отображаться там с effective
+значением и слоем-победителем (`[~/.ollama/env]` / `[process env]` /
+`[/etc/ollama/env]` / `[default]`).
+
 Как читается:
 - **serve** — через `EnvironmentFile=/etc/ollama/env` в юните;
 - **TUI/lama и всё вне systemd** — Go-fallback: `envconfig.Var()` при пустом
