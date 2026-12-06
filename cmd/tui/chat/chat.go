@@ -87,6 +87,11 @@ type Options struct {
 	CompactionThreshold         float64
 	SystemPrompt                string
 	InitialPrompt               string
+	// HibernateWakeID is set when this session was relaunched from a hibernation
+	// (the watcher passed the parsed wake note as InitialPrompt). It is attached
+	// to every run's options as hibernate_wake so `ollama ps` can flag the
+	// relaunched model as [awoke:<id>].
+	HibernateWakeID string
 }
 
 type Result struct {
@@ -268,6 +273,15 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 	m.nextImageID, m.nextAudioID = nextInputAttachmentIDsFromMessages(m.messages)
 	m.nextPastedTextID = nextInputPastedTextIDFromMessages(m.messages)
 	m.entries = entriesFromMessages(m.messages)
+
+	// A hibernated session relaunch: the watcher started us as
+	// `ollama tui <model> "<wake prompt>"`. Consume the sleep snapshot so the
+	// file never lingers, and remember the wake id so this run is flagged as
+	// [awoke:<id>] in `ollama ps` (options.hibernate_wake travels with runs).
+	if wake := consumeHibernateWake(opts.InitialPrompt); wake != nil {
+		opts.InitialPrompt = wake.Prompt
+		opts.HibernateWakeID = wake.ID
+	}
 	// Context window is resolved post-load (chatModelPreloadDoneMsg) rather than
 	// here: for local models /api/ps only reports the running num_ctx after the
 	// model loads, and opts.ContextWindowTokens already holds Show's max as a
@@ -524,6 +538,16 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.reloadForNewContext()
 			nextModel, runCmd := m.startRunWithMessages(msg.result.ResetContext, "", []api.Message{{Role: "user", Content: msg.result.ResetContext}}, "", "")
 			return nextModel, tea.Batch(clearCmd, runCmd)
+		}
+		// A tool-driven hibernation: the model asked to free its VRAM/RAM. The
+		// watcher is already detached; finish printing this run's transcript and
+		// quit the TUI (the programmatic equivalent of ctrl+d twice). The sleep
+		// snapshot was written by the tool; nothing else to do here.
+		if msg.err == nil && msg.result != nil && msg.result.HibernateWakePrompt != "" {
+			m.status = "zZZ hibernating…"
+			flushModel, flushCmd := m.flowTranscriptFlushCmd()
+			m = flushModel
+			return m, tea.Sequence(flushCmd, tea.Quit)
 		}
 		var alarmTicks []tea.Cmd
 		if msg.result != nil {
@@ -1481,7 +1505,7 @@ func (m *chatModel) startRunWithMessages(displayInput, historyInput string, newM
 		Messages:              slices.Clone(m.messages),
 		NewMessages:           slices.Clone(newMessages),
 		Format:                m.opts.Format,
-		Options:               m.opts.Options,
+		Options:               m.runOptions(),
 		Think:                 m.opts.Think,
 		KeepAlive:             m.opts.KeepAlive,
 		SkillName:             skillName,

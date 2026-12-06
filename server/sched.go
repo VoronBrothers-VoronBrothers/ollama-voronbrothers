@@ -38,6 +38,11 @@ type LlmRequest struct {
 	errCh           chan error
 	schedAttempts   uint
 
+	// hibernateWake is the sleep id of a session relaunched from a hibernation
+	// (passed as options.hibernate_wake). When set, the runner serving this
+	// request is flagged as [awoke:<id>] in `ollama ps`.
+	hibernateWake string
+
 	// oomRetryAttempted is set after a llama-server load crash triggers an
 	// evict-all-and-retry. Prevents infinite retry on persistent load failures.
 	oomRetryAttempted bool
@@ -230,6 +235,13 @@ func minimumRunnerContextLength(m *Model) int {
 }
 
 func (s *Scheduler) getRunner(c context.Context, m *Model, opts api.Options, sessionDuration *api.Duration, numCtxAuto bool, numBatchAuto bool, shift *bool) (chan *runnerRef, chan error) {
+	return s.getRunnerWithHibernateWake(c, m, opts, sessionDuration, numCtxAuto, numBatchAuto, shift, "")
+}
+
+// getRunnerWithHibernateWake is getRunner plus the hibernate wake flag: when
+// wake != "" the runner serving this request is marked as relaunched-from-
+// hibernation and `ollama ps` shows [awoke:<wake>] next to the model name.
+func (s *Scheduler) getRunnerWithHibernateWake(c context.Context, m *Model, opts api.Options, sessionDuration *api.Duration, numCtxAuto bool, numBatchAuto bool, shift *bool, wake string) (chan *runnerRef, chan error) {
 	opts.NumCtx = max(opts.NumCtx, minimumRunnerContextLength(m))
 
 	req := &LlmRequest{
@@ -242,6 +254,7 @@ func (s *Scheduler) getRunner(c context.Context, m *Model, opts api.Options, ses
 		numCtxAuto:      numCtxAuto,
 		numBatchAuto:    numBatchAuto,
 		shift:           shift,
+		hibernateWake:   wake,
 	}
 
 	key := schedulerModelKey(req.model)
@@ -532,6 +545,12 @@ func (pending *LlmRequest) useLoadedRunner(runner *runnerRef, finished chan *Llm
 	}
 	if pending.sessionDuration != nil {
 		runner.sessionDuration = pending.sessionDuration.Duration
+	}
+	if pending.hibernateWake != "" {
+		// This request relaunched the runner from a hibernation: flag it so
+		// `ollama ps` shows [awoke:<id>] (and a second [hibernated] model in
+		// ps means a race/bug, per the hibernate design).
+		runner.hibernateWake = pending.hibernateWake
 	}
 	pending.successCh <- runner
 	go func() {
@@ -1390,6 +1409,17 @@ type runnerRef struct {
 	expireTimer     *time.Timer
 	expiresAt       time.Time
 
+	// hibernateWake is the sleep id when this runner serves a session that was
+	// relaunched from a hibernation; `ollama ps` shows [awoke:<id>] for it.
+	hibernateWake string
+
+	// hibernated is set when the model on this runner called the hibernate
+	// tool (the TUI asked the daemon to unload it via empty-messages +
+	// keep_alive=0). While the runner is still loaded `ollama ps` shows
+	// [hibernated] next to the model name — the visual proof that this model
+	// is the one that armed the sleep. Cleared on unload with the runner.
+	hibernated bool
+
 	// model is atomic so lookups can read it without contending on refMu.
 	model        atomic.Pointer[Model]
 	modelPath    string
@@ -1765,6 +1795,25 @@ func (s *Scheduler) unloadAllRunners() {
 	}
 }
 
+// markHibernated flags the runner serving modelName as hibernated so
+// `ollama ps` shows [hibernated] next to it. Called by ChatHandler when the
+// hibernate tool unloads its own model (empty messages + keep_alive=0).
+func (s *Scheduler) markHibernated(m *Model) {
+	if m == nil {
+		return
+	}
+	name := model.ParseName(m.Name)
+	s.loadedMu.Lock()
+	defer s.loadedMu.Unlock()
+	for _, r := range s.loaded {
+		if lm := r.model.Load(); lm != nil && model.ParseName(lm.Name) == name {
+			r.refMu.Lock()
+			r.hibernated = true
+			r.refMu.Unlock()
+		}
+	}
+}
+
 func (s *Scheduler) expireRunner(model *Model) {
 	modelKey := schedulerModelKey(model)
 	var runners []*runnerRef
@@ -1805,6 +1854,12 @@ type loadedModel struct {
 	sizeVRAM      int64
 	contextLength int
 	expiresAt     time.Time
+	// hibernateWake is set when this runner serves a session relaunched from a
+	// hibernation; PsHandler reports it so `ollama ps` shows [awoke:<id>].
+	hibernateWake string
+	// hibernated is set when the model on this runner called the hibernate
+	// tool; PsHandler reports it so `ollama ps` shows [hibernated].
+	hibernated bool
 }
 
 // loadedModels returns a snapshot of the currently loaded models for status
@@ -1828,27 +1883,31 @@ func (s *Scheduler) loadedModels() []loadedModel {
 			r.refMu.Unlock()
 			continue
 		}
-		lm := loadedModel{
-			model:     m,
-			runner:    r.runner,
-			size:      int64(r.totalSize),
-			sizeVRAM:  int64(r.vramSize),
-			expiresAt: r.expiresAt,
+		rlm := loadedModel{
+			model:      m,
+			runner:     r.runner,
+			size:       int64(r.totalSize),
+			sizeVRAM:   int64(r.vramSize),
+			expiresAt:  r.expiresAt,
+			hibernated: r.hibernated,
+		}
+		if r.hibernateWake != "" {
+			rlm.hibernateWake = r.hibernateWake
 		}
 		if r.llama != nil {
-			lm.contextLength = r.llama.ContextLength()
+			rlm.contextLength = r.llama.ContextLength()
 			total, vram := r.llama.MemorySize()
-			lm.size = int64(total)
-			lm.sizeVRAM = int64(vram)
+			rlm.size = int64(total)
+			rlm.sizeVRAM = int64(vram)
 		}
 		// The scheduler waits to set expiresAt, so a model that is still
 		// loading may have the zero value. Estimate expiration from the
 		// session duration instead.
-		if lm.expiresAt.IsZero() {
-			lm.expiresAt = time.Now().Add(r.sessionDuration)
+		if rlm.expiresAt.IsZero() {
+			rlm.expiresAt = time.Now().Add(r.sessionDuration)
 		}
 		r.refMu.Unlock()
-		models = append(models, lm)
+		models = append(models, rlm)
 	}
 	return models
 }

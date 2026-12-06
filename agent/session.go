@@ -73,6 +73,11 @@ type RunResult struct {
 	// Alarms are scheduled self-messages (alarm tool) for the caller to deliver
 	// back to the model after their delay elapses.
 	Alarms []*ToolAlarm
+	// HibernateWakePrompt is set when a tool asked this session to hibernate:
+	// the caller (TUI) should finish the transcript, quit (freeing VRAM/RAM),
+	// and a detached watcher will relaunch the model with this text as its
+	// first message (the parsed contents of the sleep-note snapshot).
+	HibernateWakePrompt string
 }
 
 const (
@@ -110,6 +115,10 @@ type toolBatchResult struct {
 	// alarms are scheduled self-messages (alarm tool) to be delivered back to
 	// the model by the caller after their delay elapses; non-terminal for run.
 	alarms []*ToolAlarm
+	// hibernateWake is the parsed wake-up prompt of a hibernate-style tool:
+	// terminal for the run — the caller finishes the transcript and quits the
+	// TUI, a detached watcher relaunches the model with this text later.
+	hibernateWake string
 }
 
 // toolExecutionStop is the batch-level outcome for a group of tool calls,
@@ -119,9 +128,10 @@ type toolBatchResult struct {
 type toolExecutionStop string
 
 const (
-	toolExecutionDenied   toolExecutionStop = "denied"
-	toolExecutionCanceled toolExecutionStop = "canceled"
-	toolExecutionReset    toolExecutionStop = "reset"
+	toolExecutionDenied    toolExecutionStop = "denied"
+	toolExecutionCanceled  toolExecutionStop = "canceled"
+	toolExecutionReset     toolExecutionStop = "reset"
+	toolExecutionHibernate toolExecutionStop = "hibernate"
 )
 
 const toolExecutionDisabledMessage = "Tool execution disabled."
@@ -165,6 +175,7 @@ type runFinish struct {
 	ignoreCanceled bool
 	err            error
 	resetContext   string
+	hibernateWake  string
 }
 
 func (st *runState) finishDone() {
@@ -181,6 +192,14 @@ func (st *runState) finishDenied() {
 // conversation and continue with resetContext as the only message.
 func (st *runState) finishReset(resetContext string) {
 	st.finish = runFinish{status: RunStatusDone, resetContext: resetContext}
+	st.phase = runPhaseDone
+}
+
+// finishHibernate ends the run normally and tells the caller to quit the TUI
+// (freeing VRAM/RAM); wakePrompt is the parsed sleep-note text a detached
+// watcher will deliver to the relaunched model as its first message.
+func (st *runState) finishHibernate(wakePrompt string) {
+	st.finish = runFinish{status: RunStatusDone, hibernateWake: wakePrompt}
 	st.phase = runPhaseDone
 }
 
@@ -437,6 +456,8 @@ func (s *Session) runCompactionStep(ctx context.Context, st *runState) error {
 		st.finishCanceled()
 	case toolExecutionReset:
 		st.finishReset(st.toolBatch.resetContext)
+	case toolExecutionHibernate:
+		st.finishHibernate(st.toolBatch.hibernateWake)
 	default:
 		st.toolRounds++
 		st.assistant = api.Message{}
@@ -460,7 +481,7 @@ func (s *Session) finishRun(ctx context.Context, st *runState) (*RunResult, erro
 			return nil, err
 		}
 	}
-	return &RunResult{Messages: st.messages, Latest: st.latest, WorkingDir: s.WorkingDir, ResetContext: st.finish.resetContext, Alarms: st.alarms}, st.finish.err
+	return &RunResult{Messages: st.messages, Latest: st.latest, WorkingDir: s.WorkingDir, ResetContext: st.finish.resetContext, Alarms: st.alarms, HibernateWakePrompt: st.finish.hibernateWake}, st.finish.err
 }
 
 func (s *Session) chatRound(ctx context.Context, runID string, opts RunOptions, messages []api.Message, latest *api.ChatResponse) (api.Message, []api.ToolCall, bool, error) {
@@ -720,6 +741,14 @@ func (s *Session) executeToolCalls(ctx context.Context, runID string, opts RunOp
 			// would be answers to a context that no longer exists.
 			batch.resetContext = result.ResetContext
 			batch.stop = toolExecutionReset
+			return batch, nil
+		}
+		if result.Hibernate != nil {
+			// A hibernate tool ends the run too: the caller quits the TUI and a
+			// detached watcher relaunches the model later with the wake prompt.
+			// Later calls of this batch would run against a session that is gone.
+			batch.hibernateWake = result.Hibernate.WakePrompt
+			batch.stop = toolExecutionHibernate
 			return batch, nil
 		}
 		if ctx.Err() != nil {

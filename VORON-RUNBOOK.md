@@ -126,6 +126,7 @@ TUI. Новую переменную добавлять ТОЛЬКО туда; �
 | BEE_AGENT_MODEL | (обязательна, встроенного дефолта нет) | «мозг» под-агента `bee`/`delegate`; единая точка — `envconfig.BeeBrain()`, отдельно от LAMA_MODEL |
 | OLLAMA_AGENT_DISABLE_WEBSEARCH | 1 | web-инструменты агента выкл — поиск через скилл webq |
 | OLLAMA_AGENT_TOOL_ALARM | 1=вкл, 0=выкл (дефолт вкл) | переключатель инструмента `alarm` (будильник: отложенное сообщение модели себе); `1`=включено, `0`=выключено |
+| OLLAMA_AGENT_TOOL_HIBERNATE | 1=вкл, 0=выкл (дефолт вкл) | переключатель инструмента `hibernate` (гибернация: освобождение VRAM/RAM + автопробуждение через detached watcher, снапшоты в ~/.ollama/hibernate, отмена `ollama hibernate-cancel`); `1`=включено, `0`=выключено |
 | OLLAMA_ENGRAM_EMBED_LAZY_MODE_ENABLED | 1=вкл (дефолт выкл) | lazy-чтение engram/PLE (per_layer_token_embd) с SSD: llama-server получает `--lazy-mode on` (Qwen4 и др.). `-ot ...=CPU` не добавляется — ломает --fit (#27872) |
 | OLLAMA_WHERE_IS_MY_LLAMA_CPP | /usr/local/lib/ollama (default) | активная сборка llama.cpp (llama-server + ggml *.so); см. §8 |
 | LLAMA_ARG_BATCH / LLAMA_ARG_UBATCH | 1024 / 256 | лимиты батча prompt processing (дефолт 2048/512): короче ядра GPU → защита от watchdog-убийств длинных промптов, см. §9 |

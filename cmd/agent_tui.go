@@ -332,6 +332,9 @@ func agentToolsRegistry(ctx context.Context, client *api.Client, modelName strin
 	if envconfig.ToolEnabled("OLLAMA_AGENT_TOOL_ALARM") {
 		registry.Register(&agenttools.Alarm{})
 	}
+	if envconfig.ToolEnabled("OLLAMA_AGENT_TOOL_HIBERNATE") {
+		registry.Register(&agenttools.Hibernate{})
+	}
 
 	mcpsPool.RegisterTo(registry)
 	return registry

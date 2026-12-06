@@ -1467,7 +1467,17 @@ func ListRunningHandler(cmd *cobra.Command, args []string) error {
 			if m.ModelLayerDigest != "" && m.ModelLayerDigest != m.Digest {
 				id = fmt.Sprintf("%s [%s]", id, shortDigest(m.ModelLayerDigest))
 			}
-			data = append(data, []string{strconv.Itoa(i + 1), m.Name, id, format.HumanBytes(m.Size), procStr, ctxStr, m.Runner, until})
+			// [voron] Hibernate flags in the NAME column: [hibernated] when this
+			// model called the hibernate tool; [awoke:<id>] when it was relaunched
+			// from a hibernation. Two [awoke:...] rows at once = race/bug.
+			name := m.Name
+			if m.Hibernated {
+				name += " [hibernated]"
+			}
+			if m.HibernateWake != "" {
+				name += fmt.Sprintf(" [awoke:%s]", m.HibernateWake)
+			}
+			data = append(data, []string{strconv.Itoa(i + 1), name, id, format.HumanBytes(m.Size), procStr, ctxStr, m.Runner, until})
 		}
 	}
 
@@ -2979,6 +2989,13 @@ func NewCLI() *cobra.Command {
 		RunE:  TUIHandler,
 	}
 
+	hibernateCancelCmd := &cobra.Command{
+		Use:   "hibernate-cancel [ID|all]",
+		Short: "Cancel a pending hibernation (no arg lists them; 'all' cancels every pending sleep)",
+		Args:  cobra.MaximumNArgs(1),
+		RunE:  hibernateCancelHandler,
+	}
+
 	serveCmd := &cobra.Command{
 		Use:     "serve",
 		Aliases: []string{"start"},
@@ -3106,6 +3123,7 @@ func NewCLI() *cobra.Command {
 		chatCmd,
 		stopCmd,
 		tuiCmd,
+		hibernateCancelCmd,
 		pullCmd,
 		pushCmd,
 		listCmd,
@@ -3156,6 +3174,7 @@ func NewCLI() *cobra.Command {
 		chatCmd,
 		stopCmd,
 		tuiCmd,
+		hibernateCancelCmd,
 		pullCmd,
 		pushCmd,
 		signinCmd,

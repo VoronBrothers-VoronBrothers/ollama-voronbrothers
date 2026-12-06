@@ -1087,6 +1087,14 @@ type ProcessModelResponse struct {
 	SizeVRAM         int64        `json:"size_vram"`
 	ContextLength    int          `json:"context_length"`
 	Runner           string       `json:"runner,omitempty"`
+	// [voron] HibernateWake is the sleep id when this running model was
+	// relaunched from a hibernation (options.hibernate_wake on its runs);
+	// `ollama ps` shows it as [awoke:<id>] next to the model name.
+	HibernateWake string `json:"hibernate_wake,omitempty"`
+	// [voron] Hibernated is true when the model on this runner called the
+	// hibernate tool (its runner is on its way out via expireRunner); `ollama ps`
+	// shows [hibernated] next to the model name.
+	Hibernated bool `json:"hibernated,omitempty"`
 }
 
 type TokenResponse struct {

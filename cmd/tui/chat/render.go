@@ -1784,6 +1784,23 @@ func (m chatModel) currentWorkingDir() string {
 	return m.opts.WorkingDir
 }
 
+// runOptions returns the per-run options map. A cloned map is used so the
+// hibernate wake flag can be attached per run without mutating shared state.
+// When this session was relaunched from a hibernation, hibernate_wake=<id> is
+// added so the server can flag the loaded runner as [awoke:<id>] in `ollama ps`.
+func (m chatModel) runOptions() map[string]any {
+	opts := m.opts.Options
+	if strings.TrimSpace(m.opts.HibernateWakeID) == "" {
+		return opts
+	}
+	cloned := make(map[string]any, len(opts)+1)
+	for k, v := range opts {
+		cloned[k] = v
+	}
+	cloned["hibernate_wake"] = m.opts.HibernateWakeID
+	return cloned
+}
+
 func (m chatModel) activityLine() string {
 	if m.approvalPrompt != nil {
 		return ""

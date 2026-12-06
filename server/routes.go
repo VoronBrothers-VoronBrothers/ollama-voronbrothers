@@ -283,7 +283,11 @@ func (s *Server) scheduleRunnerForModel(ctx context.Context, m *Model, caps []mo
 		return nil, nil, nil, err
 	}
 
-	runnerCh, errCh := s.sched.getRunner(ctx, m, opts, keepAlive, numCtxAuto, numBatchAuto, shift)
+	// A TUI session relaunched from a hibernation passes its sleep id as
+	// options.hibernate_wake so `ollama ps` can flag the runner [awoke:<id>].
+	wake := hibernateWakeFromOptions(requestOpts)
+
+	runnerCh, errCh := s.sched.getRunnerWithHibernateWake(ctx, m, opts, keepAlive, numCtxAuto, numBatchAuto, shift, wake)
 	var runner *runnerRef
 	select {
 	case runner = <-runnerCh:
@@ -292,6 +296,22 @@ func (s *Server) scheduleRunnerForModel(ctx context.Context, m *Model, caps []mo
 	}
 
 	return runner.llama, m, &opts, nil
+}
+
+// hibernateWakeFromOptions extracts the hibernate_wake option (a sleep id set
+// by a TUI session relaunched from a hibernation). Non-string or empty values
+// are ignored; the key never reaches the runner (it is not an api.Options
+// field), it is consumed here for the `ollama ps` [awoke:<id>] flag.
+func hibernateWakeFromOptions(requestOpts map[string]any) string {
+	if requestOpts == nil {
+		return ""
+	}
+	v, ok := requestOpts["hibernate_wake"]
+	if !ok {
+		return ""
+	}
+	s, _ := v.(string)
+	return strings.TrimSpace(s)
 }
 
 func signinURL() (string, error) {
@@ -2935,6 +2955,12 @@ func (s *Server) PsHandler(c *gin.Context) {
 			ExpiresAt:        v.expiresAt,
 			ContextLength:    contextLength,
 			Runner:           runner,
+			// [voron] Hibernate flags: [awoke:<id>] when this runner serves a
+			// session relaunched from a hibernation; [hibernated] when the model
+			// on this runner called the hibernate tool. Seeing [awoke:<id>] on TWO
+			// rows at once means a race/bug (per the hibernate design).
+			HibernateWake: v.hibernateWake,
+			Hibernated:    v.hibernated,
 		}
 
 		models = append(models, mr)
@@ -3193,6 +3219,11 @@ func (s *Server) ChatHandler(c *gin.Context) {
 
 	// expire the runner
 	if len(req.Messages) == 0 && req.KeepAlive != nil && req.KeepAlive.Duration == 0 {
+		// [voron] hibernate tool path: the model called `hibernate` and the tool
+		// sent this empty-messages keep_alive=0 request to mark its runner as
+		// hibernated. Flag it so `ollama ps` shows [hibernated] while the runner
+		// is still loaded (it unloads on its own via expireRunner).
+		s.sched.markHibernated(m)
 		s.sched.expireRunner(m)
 
 		c.JSON(http.StatusOK, api.ChatResponse{

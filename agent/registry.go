@@ -30,6 +30,26 @@ type ToolResult struct {
 	// later with its own note without blocking on sleep. Non-terminal: the run
 	// continues normally after this tool.
 	Alarm *ToolAlarm
+	// Hibernate, when set, asks the caller to release this session's memory:
+	// the TUI finishes the current transcript and quits (like ctrl+d twice),
+	// freeing VRAM and RAM. A detached watcher relaunches the model later with
+	// HibernateWakePrompt as its first message. Terminal: the run stops here.
+	Hibernate *ToolHibernate
+}
+
+// ToolHibernate carries one scheduled self-hibernation produced by the
+// hibernate tool: the model's wake note plus when the watcher should wake it.
+type ToolHibernate struct {
+	// ID identifies this sleep (also the file name stem in ~/.ollama/hibernate).
+	ID string
+	// Message is the model's own wake note: "where I stopped, what to do next".
+	Message string
+	// WakeAt is when the watcher should relaunch the model.
+	WakeAt time.Time
+	// WakePrompt is the fully parsed wake-up text (snapshot contents) the
+	// relaunched session receives as its first user message. The tool builds
+	// it; the session just carries it to the caller.
+	WakePrompt string
 }
 
 // ToolAlarm carries one scheduled self-message produced by an alarm-style tool.

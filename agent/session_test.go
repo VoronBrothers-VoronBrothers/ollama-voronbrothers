@@ -2490,3 +2490,69 @@ func TestSessionNewContextHintRespectsEnvToggle(t *testing.T) {
 		t.Fatalf("hint missing with toggle on: %q", got)
 	}
 }
+
+// hibernateToolStub is a tool that asks for hibernation (the hibernate tool's
+// contract): the run must stop and the result must carry the wake prompt.
+type hibernateToolStub struct{}
+
+func (hibernateToolStub) Name() string { return "hibernate_stub" }
+
+func (hibernateToolStub) Description() string { return "stub" }
+
+func (hibernateToolStub) Schema() api.ToolFunction {
+	return api.ToolFunction{Name: "hibernate_stub"}
+}
+
+func (hibernateToolStub) Execute(context.Context, ToolContext, map[string]any) (ToolResult, error) {
+	return ToolResult{
+		Content: "hibernating",
+		Hibernate: &ToolHibernate{
+			ID:         "20261206-153600-123456",
+			Message:    "resume task",
+			WakePrompt: "[hibernate wake 20261206-153600-123456] resume task",
+		},
+	}, nil
+}
+
+func TestSessionHibernateStopsRunWithWakePrompt(t *testing.T) {
+	args := api.NewToolCallFunctionArguments()
+
+	client := &fakeClient{
+		responses: [][]api.ChatResponse{
+			{
+				{Message: api.Message{Role: "assistant", ToolCalls: []api.ToolCall{{
+					ID:       "call-1",
+					Function: api.ToolCallFunction{Name: "hibernate_stub", Arguments: args},
+				}}}},
+			},
+		},
+	}
+
+	registry := &Registry{}
+	registry.Register(hibernateToolStub{})
+
+	session := &Session{
+		Client:        client,
+		Tools:         registry,
+		ApprovalState: approvalStateForTest(true, nil),
+	}
+
+	result, err := session.Run(context.Background(), RunOptions{
+		ChatID:      "chat-1",
+		Model:       "model",
+		NewMessages: []api.Message{{Role: "user", Content: "hibernate"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The run stopped right after the tool: only the tool call + tool result.
+	if client.calls != 1 {
+		t.Fatalf("client calls = %d, want 1 (run must stop after hibernate)", client.calls)
+	}
+	if result.HibernateWakePrompt != "[hibernate wake 20261206-153600-123456] resume task" {
+		t.Fatalf("HibernateWakePrompt = %q", result.HibernateWakePrompt)
+	}
+	if result.ResetContext != "" {
+		t.Fatalf("ResetContext should stay empty: %q", result.ResetContext)
+	}
+}
