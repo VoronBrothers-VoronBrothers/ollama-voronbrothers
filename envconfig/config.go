@@ -442,6 +442,14 @@ func resetCacheForTest() {
 	userEnvFileMap = nil
 }
 
+// ResetCacheForTest is the exported variant for tests in OTHER packages
+// (agent, cmd, …) that isolate HOME via t.Setenv/os.Setenv: envconfig caches
+// env files with sync.Once, so without a reset the real ~/.ollama/env of the
+// machine running the tests leaks into the assertions.
+func ResetCacheForTest() {
+	resetCacheForTest()
+}
+
 // Var returns an environment variable stripped of leading and trailing quotes or spaces.
 // Canonical priority (documented in README / VORON-RUNBOOK):
 //

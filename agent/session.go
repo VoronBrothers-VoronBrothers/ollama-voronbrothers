@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 
@@ -92,12 +91,44 @@ const (
 	toolOutputTruncationHint          = "Use a narrower command, line range, or search query if more detail is needed."
 )
 
-// newContextHintSuffix is appended to pre-compaction notices when the
+// Pre-compaction warning window: warn the model once, with a token margin
+// of headroom before the hard compaction threshold, so it has real room to
+// hand its context over via new_context instead of being compacted blind.
+// The margin scales with the context window (10%), clamped to [2k, 16k]:
+// small windows still get a usable warning band, huge ones don't waste it.
+func preCompactionWarningMargin(windowTokens int) int {
+	if windowTokens <= 0 {
+		return 0
+	}
+	margin := windowTokens / 10
+	return max(2048, min(margin, 16384))
+}
+
+// preCompactionWarningSuffix is appended to the pre-compaction warning when the
 // new_context tool is available and OLLAMA_AGENT_COMPACT_NEW_CONTEXT_HINT is
 // on: it tells the model it may hand its context over via new_context before
 // the history gets compacted. The post-compaction summary notice is NOT
 // modified — after compaction there is nothing to hand over.
-const newContextHintSuffix = " Before the context is compacted further, you may call the new_context tool to hand over your context: pass a message with the paths to the files and notes you still need, and the session will continue with a fresh context containing only that message."
+const preCompactionWarningSuffix = " If anything matters for the rest of the task, save it to disk now (notes or files) and call the new_context tool with that context so the session continues with a fresh history. Otherwise keep working; you may also wait for compaction."
+
+// isPreCompactionWarning marks the injected warning so it is not re-injected
+// and is archived (not kept as a live suffix) by compaction.
+const preCompactionWarningMarker = "[pre-compaction warning]"
+
+func isPreCompactionWarning(msg api.Message) bool {
+	return msg.Role == "user" && strings.HasPrefix(msg.Content, preCompactionWarningMarker)
+}
+
+// preCompactionWarningMessage builds the user message that warns the model the
+// context is nearly full and compaction is coming. Without the new_context tool
+// the model still receives a short notice — only the tool offer is omitted.
+func preCompactionWarningMessage(hasNewContext bool) api.Message {
+	content := preCompactionWarningMarker + " Your context is nearly full. A compaction will run soon: the history will be compressed by a fresh summarizer that does not know what you still need."
+	if hasNewContext {
+		content += preCompactionWarningSuffix
+	}
+	return api.Message{Role: "user", Content: content}
+}
 
 type toolOutputOverflow struct {
 	toolName   string
@@ -164,6 +195,9 @@ type runState struct {
 	toolRounds             int
 	maxToolRounds          int
 	compactionSkipNotified bool
+	// preCompactionWarned marks that the pre-compaction warning was already
+	// injected in this run (the message itself in history is the durable mark).
+	preCompactionWarned bool
 
 	alarms []*ToolAlarm
 
@@ -433,7 +467,22 @@ func (s *Session) runCompactionStep(ctx context.Context, st *runState) error {
 	if st.toolBatch != nil && len(st.toolBatch.overflows) > 0 {
 		forced = CompactionTriggerToolOutput
 	}
-	st.messages, st.compactionSkipNotified, err = s.maybeCompact(ctx, st.runID, opts, st.messages, st.latest, keepLast, st.compactionSkipNotified, forced)
+	var warnSent bool
+	// Terminal stops (reset via new_context, hibernate) end the run without
+	// compaction: the dialog is about to be wiped or hibernated, so compacting
+	// it first would be wasted work — and would let a due compaction beat the
+	// model's new_context call to the punch.
+	if st.toolBatch != nil {
+		switch st.toolBatch.stop {
+		case toolExecutionReset:
+			st.finishReset(st.toolBatch.resetContext)
+			return nil
+		case toolExecutionHibernate:
+			st.finishHibernate(st.toolBatch.hibernateWake)
+			return nil
+		}
+	}
+	st.messages, st.compactionSkipNotified, warnSent, err = s.maybeCompact(ctx, st.runID, opts, st.messages, st.latest, keepLast, st.compactionSkipNotified, forced, st.preCompactionWarned)
 	if err != nil {
 		s.emit(newErrorEvent(meta, err.Error()))
 		st.finishError(err)
@@ -441,6 +490,16 @@ func (s *Session) runCompactionStep(ctx context.Context, st *runState) error {
 	}
 
 	if st.toolBatch == nil {
+		// No tool batch this round. If the pre-compaction warning was just
+		// injected, hand control back to the model so it can act on the
+		// warning (save to disk, call new_context) before the hard compaction
+		// fires. Guard against an infinite warning loop: only one extra round
+		// per compaction episode (the durable marker in history blocks re-warns).
+		if warnSent && !st.preCompactionWarned {
+			st.preCompactionWarned = true
+			st.phase = runPhaseModel
+			return nil
+		}
 		if st.canceled {
 			st.finishCanceled()
 		} else {
@@ -871,9 +930,23 @@ func (s *Session) ensureDialogLog() *dialogLogger {
 	return s.dialogLog
 }
 
-func (s *Session) maybeCompact(ctx context.Context, runID string, opts RunOptions, messages []api.Message, latest api.ChatResponse, keepLastCount int, skipNotified bool, forced CompactionTrigger) ([]api.Message, bool, error) {
+// maybeCompact reports whether a compaction is due and runs it. Besides the
+// forced and threshold triggers it may inject the pre-compaction warning
+// (preCompactionWarningMessage) into the dialog when the prompt crosses
+// threshold−margin: the warning is a real user message the model sees and can
+// act on (save knowledge to disk, call new_context) before the hard compaction
+// fires. warnSent reports whether the warning was injected in this call.
+func (s *Session) maybeCompact(ctx context.Context, runID string, opts RunOptions, messages []api.Message, latest api.ChatResponse, keepLastCount int, skipNotified bool, forced CompactionTrigger, warnSent bool) ([]api.Message, bool, bool, error) {
 	if s.Compactor == nil || opts.DisableAutoCompaction {
-		return messages, skipNotified, nil
+		return messages, skipNotified, warnSent, nil
+	}
+	// Pre-compaction warning window: warn the model once, with a token margin
+	// of headroom before the hard compaction threshold, so it has real room to
+	// hand its context over via new_context instead of being compacted blind.
+	if forced == "" && !warnSent && !s.preCompactionWarningSent(messages) {
+		if s.preCompactionWarningDue(opts, messages, latest) {
+			return append(messages, preCompactionWarningMessage(s.newContextToolAvailable())), skipNotified, true, nil
+		}
 	}
 	req := s.compactionRequest(runID, opts, messages, latest)
 	if keepLastCount > 0 {
@@ -892,12 +965,6 @@ func (s *Session) maybeCompact(ctx context.Context, runID string, opts RunOption
 	if trigger != "" {
 		// Пресейв: глобальный сейв JSON диалога перед компакцией (/predsave-compaction).
 		PredsaveDialogBeforeCompaction(req.Model, req.SystemPrompt, req.Messages)
-		// Подсказка про new_context: контекст скоро будет сжат — даём модели
-		// шанс передать контекст (пути к нужным файлам) через new_context до сжатия.
-		if hint := s.newContextHint(); hint != "" {
-			req.Messages = append(slices.Clone(req.Messages), api.Message{Role: "user", Content: hint})
-			req.ContinueTask = true
-		}
 		s.emitCompactionStarted(runID, opts, trigger)
 	}
 	result, err := s.Compactor.MaybeCompact(ctx, req)
@@ -906,26 +973,26 @@ func (s *Session) maybeCompact(ctx context.Context, runID string, opts RunOption
 			if trigger == "" {
 				trigger = CompactionTriggerError
 			}
-			s.emitCompactionSkipped(runID, opts, trigger, s.withNewContextHint(result.Reason))
+			s.emitCompactionSkipped(runID, opts, trigger, result.Reason)
 			skipNotified = true
 		}
-		return messages, skipNotified, nil
+		return messages, skipNotified, warnSent, nil
 	}
 	if !result.Compacted {
 		if result.Due && !skipNotified {
 			if trigger == "" {
 				trigger = CompactionTriggerDue
 			}
-			s.emitCompactionSkipped(runID, opts, trigger, s.withNewContextHint(result.Reason))
+			s.emitCompactionSkipped(runID, opts, trigger, result.Reason)
 			skipNotified = true
 		}
-		return messages, skipNotified, nil
+		return messages, skipNotified, warnSent, nil
 	}
 	s.emitCompacted(runID, opts, result.Messages, trigger, result.Summary)
 	if err := s.checkPostCompactionPromptBudget(opts, result.Messages); err != nil {
-		return result.Messages, skipNotified, err
+		return result.Messages, skipNotified, warnSent, err
 	}
-	return result.Messages, skipNotified, nil
+	return result.Messages, skipNotified, warnSent, nil
 }
 
 func (s *Session) compactionRequest(runID string, opts RunOptions, messages []api.Message, latest api.ChatResponse) CompactionRequest {
@@ -952,28 +1019,48 @@ func (s *Session) emitCompactionStarted(runID string, opts RunOptions, trigger C
 	_ = s.emit(newCompactionStarted(newEventMetadata(runID, opts), trigger))
 }
 
-// newContextHint reports whether the new_context tool is registered and the
-// OLLAMA_AGENT_COMPACT_NEW_CONTEXT_HINT toggle is on. Used to gate the
-// pre-compaction hint that lets the model hand its context over before the
-// history is compacted.
-func (s *Session) newContextHint() string {
+// newContextToolAvailable reports whether the new_context tool is registered
+// and the OLLAMA_AGENT_COMPACT_NEW_CONTEXT_HINT toggle is on. It gates only
+// the tool offer inside the pre-compaction warning; the warning itself is
+// delivered to the model either way.
+func (s *Session) newContextToolAvailable() bool {
 	if s == nil || !envconfig.ToolEnabled("OLLAMA_AGENT_COMPACT_NEW_CONTEXT_HINT") {
-		return ""
+		return false
 	}
-	if _, ok := s.Tools.Get("new_context"); !ok {
-		return ""
+	if s.Tools == nil {
+		return false
 	}
-	return newContextHintSuffix
+	_, ok := s.Tools.Get("new_context")
+	return ok
 }
 
-// withNewContextHint appends the new_context hint to a compaction notice when
-// the tool is available and the toggle is on. The post-compaction summary is
-// never modified — only pre-compaction notices carry the hint.
-func (s *Session) withNewContextHint(reason string) string {
-	if hint := s.newContextHint(); hint != "" {
-		return strings.TrimSpace(reason) + hint
+// preCompactionWarningSent reports whether the warning message is already in
+// the dialog: the warning is injected at most once per episode (until the next
+// compaction or context reset wipes the history).
+func (s *Session) preCompactionWarningSent(messages []api.Message) bool {
+	for _, msg := range messages {
+		if isPreCompactionWarning(msg) {
+			return true
+		}
 	}
-	return reason
+	return false
+}
+
+// preCompactionWarningDue reports whether the prompt has crossed the warning
+// line: the compaction threshold minus the headroom margin. This guarantees a
+// real lag between the warning and the forced compaction — the model gets the
+// warning with roughly preCompactionWarningMargin tokens of budget left.
+func (s *Session) preCompactionWarningDue(opts RunOptions, messages []api.Message, latest api.ChatResponse) bool {
+	threshold := s.compactionThresholdTokens(opts)
+	margin := preCompactionWarningMargin(s.contextWindowTokens(opts))
+	if threshold <= margin {
+		return false
+	}
+	warningLine := threshold - margin
+	if latest.PromptEvalCount >= warningLine {
+		return true
+	}
+	return s.estimateRunPromptTokens(opts, messages) >= warningLine
 }
 
 func (s *Session) emitCompactionSkipped(runID string, opts RunOptions, trigger CompactionTrigger, reason string) {

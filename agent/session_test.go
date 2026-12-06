@@ -10,7 +10,32 @@ import (
 	"testing"
 
 	"github.com/ollama/ollama/api"
+	"github.com/ollama/ollama/envconfig"
 )
+
+// TestMain isolates the agent package from the real ~/.ollama/env: envconfig
+// caches env files with HIGHER priority than process env, so a real user file
+// (e.g. OLLAMA_AGENT_COMPACT_NEW_CONTEXT_HINT=1) would leak into tests and
+// break env-toggle assertions. HOME is pointed at an empty temp dir and the
+// cache reset before and after the run.
+func TestMain(m *testing.M) {
+	tmp, err := os.MkdirTemp("", "agent-test")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("HOME", tmp)
+	resetEnvConfigCacheForTest()
+	code := m.Run()
+	resetEnvConfigCacheForTest()
+	os.RemoveAll(tmp)
+	os.Exit(code)
+}
+
+// resetEnvConfigCacheForTest re-reads the env files so the isolated HOME
+// above takes effect (envconfig caches with sync.Once otherwise).
+func resetEnvConfigCacheForTest() {
+	envconfig.ResetCacheForTest()
+}
 
 type fakeClient struct {
 	calls     int
@@ -2350,7 +2375,7 @@ func TestUpsertToolCalls(t *testing.T) {
 	}
 }
 
-// --- new_context hint in pre-compaction notices -----------------------------
+// --- pre-compaction warning (model-facing) ----------------------------------
 
 type newContextStubTool struct{}
 
@@ -2360,134 +2385,209 @@ func (newContextStubTool) Schema() api.ToolFunction {
 	return api.ToolFunction{Name: "new_context", Parameters: api.ToolFunctionParameters{Type: "object"}}
 }
 func (newContextStubTool) Execute(context.Context, ToolContext, map[string]any) (ToolResult, error) {
-	return ToolResult{Content: "stub"}, nil
+	return ToolResult{Content: "stub", ResetContext: "handover context"}, nil
 }
 
-func TestSessionNewContextHintInjectedIntoCompactionRequest(t *testing.T) {
-	args := api.NewToolCallFunctionArguments()
-	client := &fakeClient{
-		responses: [][]api.ChatResponse{
-			{{Message: api.Message{Role: "assistant", ToolCalls: []api.ToolCall{{
-				ID: "call-1", Function: api.ToolCallFunction{Name: "large_tool", Arguments: args},
-			}}}}},
-			{{Message: api.Message{Role: "assistant", Content: "summary"}}},
-			{{Message: api.Message{Role: "assistant", Content: "done"}}},
-		},
-	}
-	registry := &Registry{}
-	registry.Register(largeTool{})
-	registry.Register(newContextStubTool{})
-	compactor := &recordingCompactor{}
-	session := &Session{
-		Client:        client,
-		Tools:         registry,
-		ApprovalState: approvalStateForTest(true, nil),
-		Compactor:     compactor,
-	}
+// fakeWarnCompactor lets tests control when compaction is due without real
+// threshold math: compactWhen makes autoCompactionTrigger fire once the dialog
+// contains a marker string (simulating the prompt crossing the threshold).
+type fakeWarnCompactor struct {
+	compactWhen string
+	compacted   bool
+	windowTokens int
+	requests    []CompactionRequest
+}
 
-	// Tiny context window forces compaction after the tool result.
-	if _, err := session.Run(context.Background(), RunOptions{
-		Model:       "model",
-		Options:     map[string]any{"num_ctx": 200},
-		NewMessages: []api.Message{{Role: "user", Content: "use a tool"}},
-	}); err != nil {
-		t.Fatal(err)
+func (c *fakeWarnCompactor) MaybeCompact(_ context.Context, req CompactionRequest) (CompactionResult, error) {
+	c.requests = append(c.requests, req)
+	if !c.compacted {
+		return CompactionResult{Messages: req.Messages, Due: true}, nil
 	}
-
-	if len(compactor.requests) == 0 {
-		t.Fatal("compactor was not called")
+	summary := CompactionSummaryMessages("fake summary", req.ContinueTask)
+	return CompactionResult{Messages: summary, Compacted: true, Due: true, Summary: "fake summary"}, nil
+}
+func (c *fakeWarnCompactor) ContextWindowTokens(options map[string]any) int {
+	return ResolveContextWindowTokens(options, c.windowTokens)
+}
+func (c *fakeWarnCompactor) Threshold() float64              { return 0.85 }
+func (c *fakeWarnCompactor) ThresholdForContext(int) float64 { return 0.85 }
+func (c *fakeWarnCompactor) ShouldCompact(req CompactionRequest) (string, bool) {
+	if c.compactWhen == "" {
+		return "", false
 	}
-	found := false
-	for _, req := range compactor.requests {
-		for _, msg := range req.Messages {
-			if strings.Contains(msg.Content, "new_context") && strings.Contains(msg.Content, "hand over your context") {
-				found = true
-			}
+	for _, msg := range req.Messages {
+		if strings.Contains(msg.Content, c.compactWhen) {
+			return "due", true
 		}
 	}
-	if !found {
-		t.Fatal("pre-compaction request messages do not carry the new_context hint")
-	}
+	return "", false
 }
 
-func TestSessionNewContextHintOmittedWhenToolUnavailable(t *testing.T) {
-	args := api.NewToolCallFunctionArguments()
-	client := &fakeClient{
-		responses: [][]api.ChatResponse{
-			{{Message: api.Message{Role: "assistant", ToolCalls: []api.ToolCall{{
-				ID: "call-1", Function: api.ToolCallFunction{Name: "large_tool", Arguments: args},
-			}}}}},
-			{{Message: api.Message{Role: "assistant", Content: "summary"}}},
-			{{Message: api.Message{Role: "assistant", Content: "done"}}},
-		},
-	}
-	registry := &Registry{}
-	registry.Register(largeTool{}) // no new_context registered
-	compactor := &recordingCompactor{}
-	session := &Session{
-		Client:        client,
-		Tools:         registry,
-		ApprovalState: approvalStateForTest(true, nil),
-		Compactor:     compactor,
-	}
-
-	if _, err := session.Run(context.Background(), RunOptions{
-		Model:       "model",
-		Options:     map[string]any{"num_ctx": 200},
-		NewMessages: []api.Message{{Role: "user", Content: "use a tool"}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	for _, req := range compactor.requests {
-		for _, msg := range req.Messages {
-			if strings.Contains(msg.Content, "hand over your context") {
-				t.Fatal("new_context hint leaked into compaction request without the tool")
-			}
-		}
-	}
-}
-
-func TestSessionNewContextHintAppendedToSkippedNotice(t *testing.T) {
+func TestPreCompactionWarningInjectedAsUserMessage(t *testing.T) {
 	t.Setenv("OLLAMA_AGENT_COMPACT_NEW_CONTEXT_HINT", "1")
 	registry := &Registry{}
 	registry.Register(newContextStubTool{})
-	events := &recordingEventSink{}
-	session := &Session{
-		EventSinks: []EventSink{events},
-		Tools:      registry,
-		Compactor:  &recordingCompactor{}, // Due=true, Compacted=false → skipped path
-	}
+	compactor := &fakeWarnCompactor{}
+	session := &Session{Tools: registry, Compactor: compactor}
 
-	// Drive maybeCompact directly: compactor reports Due but does not compact.
-	_, _, err := session.maybeCompact(context.Background(), "run-1", RunOptions{Model: "model"},
-		[]api.Message{{Role: "user", Content: "hi"}}, api.ChatResponse{}, 0, false, "")
+	msgs := []api.Message{{Role: "user", Content: strings.Repeat("word ", 25000)}}
+	opts := RunOptions{Model: "model", Options: map[string]any{"num_ctx": 32768}}
+
+	got, _, warnSent, err := session.maybeCompact(context.Background(), "run-1", opts, msgs, api.ChatResponse{}, 0, false, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	found := false
-	for _, ev := range events.events {
-		if ev.Type == EventCompactionSkipped && strings.Contains(ev.Content, "new_context") {
-			found = true
-		}
+	if !warnSent {
+		t.Fatal("warning not sent although prompt crossed the warning line")
 	}
-	if !found {
-		t.Fatalf("skipped notice missing the new_context hint: %#v", events.events)
+	last := got[len(got)-1]
+	if last.Role != "user" {
+		t.Fatalf("warning must be a user message, got role %q", last.Role)
+	}
+	if !strings.Contains(last.Content, "new_context") {
+		t.Fatalf("warning missing new_context offer: %q", last.Content)
+	}
+	if len(compactor.requests) != 0 {
+		t.Fatal("compaction must not run in the same step as the warning")
 	}
 }
 
-func TestSessionNewContextHintRespectsEnvToggle(t *testing.T) {
+func TestPreCompactionWarningOmittedToolOfferWithoutTool(t *testing.T) {
+	t.Setenv("OLLAMA_AGENT_COMPACT_NEW_CONTEXT_HINT", "1")
+	registry := &Registry{} // no new_context registered
+	compactor := &fakeWarnCompactor{}
+	session := &Session{Tools: registry, Compactor: compactor}
+
+	msgs := []api.Message{{Role: "user", Content: strings.Repeat("word ", 25000)}}
+	opts := RunOptions{Model: "model", Options: map[string]any{"num_ctx": 32768}}
+
+	got, _, warnSent, err := session.maybeCompact(context.Background(), "run-1", opts, msgs, api.ChatResponse{}, 0, false, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !warnSent {
+		t.Fatal("warning must be delivered to the model even without the new_context tool")
+	}
+	last := got[len(got)-1]
+	if strings.Contains(last.Content, "new_context") {
+		t.Fatalf("tool offer leaked without the tool: %q", last.Content)
+	}
+	if !strings.Contains(last.Content, "compaction") {
+		t.Fatalf("short notice missing: %q", last.Content)
+	}
+}
+
+func TestPreCompactionWarningSentOnlyOnce(t *testing.T) {
+	t.Setenv("OLLAMA_AGENT_COMPACT_NEW_CONTEXT_HINT", "1")
+	registry := &Registry{}
+	registry.Register(newContextStubTool{})
+	compactor := &fakeWarnCompactor{}
+	session := &Session{Tools: registry, Compactor: compactor}
+
+	warning := preCompactionWarningMessage(true)
+	msgs := []api.Message{{Role: "user", Content: strings.Repeat("word ", 25000)}, warning}
+	opts := RunOptions{Model: "model", Options: map[string]any{"num_ctx": 32768}}
+
+	_, _, warnSent, err := session.maybeCompact(context.Background(), "run-1", opts, msgs, api.ChatResponse{}, 0, false, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if warnSent {
+		t.Fatal("warning re-sent although it is already in the dialog")
+	}
+}
+
+func TestPreCompactionWarningNotDueBelowMargin(t *testing.T) {
+	t.Setenv("OLLAMA_AGENT_COMPACT_NEW_CONTEXT_HINT", "1")
+	registry := &Registry{}
+	registry.Register(newContextStubTool{})
+	compactor := &fakeWarnCompactor{}
+	session := &Session{Tools: registry, Compactor: compactor}
+
+	// Tiny prompt, big window: nowhere near threshold−margin.
+	msgs := []api.Message{{Role: "user", Content: "hi"}}
+	opts := RunOptions{Model: "model", Options: map[string]any{"num_ctx": 32768}}
+
+	got, _, warnSent, err := session.maybeCompact(context.Background(), "run-1", opts, msgs, api.ChatResponse{}, 0, false, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if warnSent {
+		t.Fatal("warning sent although the prompt is far below the warning line")
+	}
+	if len(got) != len(msgs) {
+		t.Fatal("messages must be untouched below the warning line")
+	}
+}
+
+func TestPreCompactionWarningRespectsEnvToggle(t *testing.T) {
 	t.Setenv("OLLAMA_AGENT_COMPACT_NEW_CONTEXT_HINT", "0")
 	registry := &Registry{}
 	registry.Register(newContextStubTool{})
 	session := &Session{Tools: registry}
-	if got := session.newContextHint(); got != "" {
-		t.Fatalf("hint returned with toggle off: %q", got)
+	if session.newContextToolAvailable() {
+		t.Fatal("tool available with toggle off")
 	}
 	t.Setenv("OLLAMA_AGENT_COMPACT_NEW_CONTEXT_HINT", "1")
-	if got := session.newContextHint(); !strings.Contains(got, "new_context") {
-		t.Fatalf("hint missing with toggle on: %q", got)
+	if !session.newContextToolAvailable() {
+		t.Fatal("tool not available with toggle on")
+	}
+}
+
+// Run-level check: after the warning is injected with no tool batch pending,
+// the loop must hand control back to the model instead of finishing.
+func TestSessionPreCompactionWarningReturnsToModel(t *testing.T) {
+	t.Setenv("OLLAMA_AGENT_COMPACT_NEW_CONTEXT_HINT", "1")
+	args := api.NewToolCallFunctionArguments()
+	args.Set("message", "keep working with paths in /tmp")
+	client := &fakeClient{
+		responses: [][]api.ChatResponse{
+			// Round 1: plain answer (no tools) → warning window opens.
+			{{Message: api.Message{Role: "assistant", Content: "working..."}}},
+			// Round 2 (after warning): model calls new_context → reset.
+			{{Message: api.Message{Role: "assistant", ToolCalls: []api.ToolCall{{
+				ID: "call-1", Function: api.ToolCallFunction{Name: "new_context", Arguments: args},
+			}}}}},
+			{{Message: api.Message{Role: "assistant", Content: "done"}}},
+		},
+	}
+	registry := &Registry{}
+	registry.Register(newContextStubTool{})
+	// Due compaction would fire once the marker is in the dialog; the warning
+	// must preempt it because the prompt is already past the warning line.
+	compactor := &fakeWarnCompactor{compactWhen: preCompactionWarningMarker}
+	session := &Session{
+		Client:        client,
+		Tools:         registry,
+		ApprovalState: approvalStateForTest(true, nil),
+		Compactor:     compactor,
+	}
+
+	// Prompt above the warning line (threshold 32768*0.85=27852, line ≈19660)
+	// but below the hard threshold so preflight passes: ≈25k tokens.
+	big := strings.Repeat("word ", 20000)
+	result, err := session.Run(context.Background(), RunOptions{
+		Model:       "model",
+		Options:     map[string]any{"num_ctx": 32768},
+		NewMessages: []api.Message{{Role: "user", Content: big}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(compactor.requests) != 0 {
+		t.Fatalf("compaction ran before the model saw the warning: %d requests", len(compactor.requests))
+	}
+	foundWarning := false
+	for _, msg := range result.Messages {
+		if isPreCompactionWarning(msg) {
+			foundWarning = true
+		}
+	}
+	if !foundWarning {
+		t.Fatal("warning message missing from the run result")
+	}
+	if result.ResetContext == "" {
+		t.Fatal("model did not get a chance to call new_context (no reset)")
 	}
 }
 
