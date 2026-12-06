@@ -329,6 +329,13 @@ func renderHibernateWatcherScript(snap hibernateSnapshot) (string, error) {
 	b.WriteString("fi\n")
 
 	cmdline := "$EXE tui \"$MODEL\" \"$PROMPT\""
+	// tmux argv form: when new-session gets a SINGLE command string it runs it
+	// through `sh -c` in the tmux server's environment, where the watcher's
+	// EXE/MODEL/PROMPT variables do not exist → "tui: command not found" and
+	// the pane dies instantly (the 2026-12-06 "second part never comes up" bug).
+	// Passing separate argv makes tmux exec the binary directly: no shell, no
+	// quoting, and the multi-line note survives verbatim.
+	tmuxLine := "tmux new-session -d -s \"$SESSION\" -- \"$EXE\" tui \"$MODEL\" \"$PROMPT\""
 	// Observability: the watcher's own progress goes to <id>.log in BOTH modes,
 	// and tmux launch errors are captured there too. Without this a wake that
 	// dies silently leaves no trace at all (the 2026-12-06 delay=1 test failure
@@ -344,9 +351,9 @@ func renderHibernateWatcherScript(snap hibernateSnapshot) (string, error) {
 		b.WriteString("    tmux kill-session -t \"$SESSION\" 2>>\"$LOG\"\n")
 		b.WriteString("    sleep 1\n")
 		b.WriteString("  fi\n")
-		// One quoted string: tmux wraps the command in sh -c itself.
+		// argv form (see tmuxLine): no sh -c wrapping, no quoting landmines.
 		// stderr of new-session itself (socket problems, duplicates) → $LOG.
-		b.WriteString("  tmux new-session -d -s \"$SESSION\" " + quote(cmdline) + " 2>>\"$LOG\" && echo \"[$(date '+%Y-%m-%d %H:%M:%S')] watcher: tmux session $SESSION started\" >> \"$LOG\" || echo \"[$(date '+%Y-%m-%d %H:%M:%S')] watcher: tmux new-session FAILED for $SESSION (see above)\" >> \"$LOG\"\n")
+		b.WriteString(tmuxLine + " 2>>\"$LOG\" && echo \"[$(date '+%Y-%m-%d %H:%M:%S')] watcher: tmux session $SESSION started\" >> \"$LOG\" || echo \"[$(date '+%Y-%m-%d %H:%M:%S')] watcher: tmux new-session FAILED for $SESSION (see above)\" >> \"$LOG\"\n")
 		b.WriteString("else\n")
 		b.WriteString("  echo \"[$(date '+%Y-%m-%d %H:%M:%S')] watcher: tmux not found — background fallback launch\" >> \"$LOG\" 2>/dev/null || true\n")
 		b.WriteString("  " + cmdline + " >> \"$LOG\" 2>&1 &\n")

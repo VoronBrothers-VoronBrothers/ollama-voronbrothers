@@ -316,3 +316,31 @@ func waitFor(t *testing.T, d time.Duration, cond func() bool) {
 		time.Sleep(100 * time.Millisecond)
 	}
 }
+
+// TestHibernateWatcherTmuxUsesArgv guards the 2026-12-06 "second half never
+// comes up" bug: `tmux new-session -d -s S '<one quoted string>'` makes tmux
+// run the string through the tmux server's own `sh -c`, where the watcher's
+// EXE/MODEL/PROMPT variables do not exist. The pane then died instantly and
+// nothing was relaunched. The launch must therefore use the argv form
+// (`-- "$EXE" tui "$MODEL" "$PROMPT"`), which tmux execs directly.
+func TestHibernateWatcherTmuxUsesArgv(t *testing.T) {
+	snap := hibernateSnapshot{
+		ID:      "20261206-150405-123456",
+		Model:   "fox",
+		Message: "resume the build",
+		HeldAt:  time.Date(2026, 12, 6, 15, 4, 5, 0, time.Local),
+		WakeAt:  time.Date(2026, 12, 6, 16, 4, 5, 0, time.Local),
+		Tmux:    true,
+	}
+	script, err := renderHibernateWatcherScript(snap)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if !strings.Contains(script, `tmux new-session -d -s "$SESSION" -- "$EXE" tui "$MODEL" "$PROMPT"`) {
+		t.Fatalf("tmux launch must use the argv form so no shell re-expands the vars:\n%s", script)
+	}
+	// The old, broken form must be gone for good.
+	if strings.Contains(script, `new-session -d -s "$SESSION" '`) {
+		t.Fatalf("tmux launch still passes a single sh -c string:\n%s", script)
+	}
+}
