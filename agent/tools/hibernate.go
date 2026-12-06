@@ -139,7 +139,7 @@ func (t *Hibernate) Execute(ctx context.Context, toolCtx agent.ToolContext, args
 		HeldAt:  now,
 		Tmux:    tmux,
 	}
-	if wakeMin > 0 {
+	if wakeMin >= 0 {
 		snap.WakeAt = now.Add(time.Duration(math.Round(wakeMin * float64(time.Minute))))
 	}
 
@@ -152,9 +152,10 @@ func (t *Hibernate) Execute(ctx context.Context, toolCtx agent.ToolContext, args
 		return agent.ToolResult{}, err
 	}
 
-	// A watcher is only needed for a positive delay. wake_after_minutes == 0
-	// wakes as soon as the watcher can; negative = manual relaunch, no watcher.
-	if wakeMin > 0 {
+	// The TUI quits right after this tool returns and the runner may unload,
+	// so even a zero delay needs a watcher: TARGET=now makes it wake
+	// immediately. Only a negative delay means "manual relaunch, no watcher".
+	if wakeMin >= 0 {
 		if err := spawnHibernateWatcher(dir, snap, toolCtx.WorkingDir); err != nil {
 			_ = os.Remove(snapPath)
 			return agent.ToolResult{}, fmt.Errorf("cannot start wake watcher: %w", err)
@@ -197,7 +198,7 @@ func watcherDesc(wakeMin float64) string {
 	case wakeMin > 0:
 		return "scheduled (detached; survives this TUI's exit)"
 	case wakeMin == 0:
-		return "not needed (wake ASAP is handled by the manual relaunch hint)"
+		return "immediate (watcher launched with no delay; survives this TUI's exit)"
 	default:
 		return "not scheduled (negative delay = manual relaunch)"
 	}

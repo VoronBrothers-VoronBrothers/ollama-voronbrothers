@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,6 +50,58 @@ func TestHibernateRequiresModel(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "model") {
 		t.Fatalf("expected model error, got %v", err)
 	}
+}
+
+func TestHibernateZeroDelayWakesViaWatcher(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	tool := &Hibernate{}
+	res, err := tool.Execute(context.Background(), agent.ToolContext{Model: "test-model", WorkingDir: dir}, map[string]any{
+		"wake_note":          "zero-delay wake test",
+		"wake_after_minutes": 0,
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if res.Hibernate == nil {
+		t.Fatal("expected Hibernate result")
+	}
+	// wake_at must be set (== held_at, no delay) so the watcher's TARGET is now.
+	if res.Hibernate.WakeAt.IsZero() {
+		t.Fatal("WakeAt should be set for zero delay")
+	}
+	snapPath := filepath.Join(dir, ".ollama", "hibernate", res.Hibernate.ID+".json")
+	data, err := os.ReadFile(snapPath)
+	if err != nil {
+		t.Fatalf("snapshot missing: %v", err)
+	}
+	var snap hibernateSnapshot
+	if err := json.Unmarshal(data, &snap); err != nil {
+		t.Fatalf("snapshot not valid JSON: %v", err)
+	}
+	if snap.WakeAt.Sub(snap.HeldAt) > time.Second || snap.WakeAt.Before(snap.HeldAt) {
+		t.Fatalf("WakeAt should equal HeldAt for zero delay, got %+v", snap)
+	}
+	// A watcher script MUST exist — this is the bug that made wake=0 a dead sleep.
+	scripts, _ := filepath.Glob(filepath.Join(dir, ".ollama", "hibernate", res.Hibernate.ID+".sh"))
+	if len(scripts) != 1 {
+		t.Fatalf("watcher script missing for zero delay: %v", scripts)
+	}
+	scriptData, err := os.ReadFile(scripts[0])
+	if err != nil {
+		t.Fatalf("cannot read watcher script: %v", err)
+	}
+	targetUnix := snap.WakeAt.Unix()
+	if !strings.Contains(string(scriptData), fmt.Sprintf("TARGET=%d", targetUnix)) {
+		t.Fatalf("watcher TARGET should equal WakeAt unix (%d):\n%s", targetUnix, scriptData)
+	}
+	if !strings.Contains(res.Content, "immediate") {
+		t.Fatalf("content should describe immediate wake: %q", res.Content)
+	}
+	// This is a unit test: cancel the sleep so the watcher exits on its own.
+	// (The .sh may already be gone — TARGET=now means it wakes at once and
+	// removes itself; deleting a missing file is not an error.)
+	_ = os.Remove(snapPath)
 }
 
 func TestHibernateNegativeDelayNoWatcher(t *testing.T) {
