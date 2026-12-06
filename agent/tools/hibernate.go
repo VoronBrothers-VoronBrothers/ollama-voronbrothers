@@ -257,6 +257,7 @@ func markHibernateInPs(modelName string) {
 //     hibernate-<timestamp> when tmux is available and requested, otherwise
 //     in the background with output appended to <id>.log;
 //  5. removes its own script (the snapshot is consumed by the TUI at startup).
+//
 // This variable allows tests to inject a stub instead of spawning real
 // detached watchers (a real one with wake_after_minutes=60 would sleep an hour
 // in /tmp long after the test ends).
@@ -328,15 +329,26 @@ func renderHibernateWatcherScript(snap hibernateSnapshot) (string, error) {
 	b.WriteString("fi\n")
 
 	cmdline := "$EXE tui \"$MODEL\" \"$PROMPT\""
+	// Observability: the watcher's own progress goes to <id>.log in BOTH modes,
+	// and tmux launch errors are captured there too. Without this a wake that
+	// dies silently leaves no trace at all (the 2026-12-06 delay=1 test failure
+	// was undiagnosable for exactly this reason). Logs are append-only; stale
+	// ones are swept with snapshots/scripts by SweepStaleHibernateSnapshots.
+	b.WriteString("echo \"[$(date '+%Y-%m-%d %H:%M:%S')] watcher: target reached, launching $MODEL (wake_in_tmux)\" >> \"$LOG\" 2>/dev/null || true\n")
 	if snap.Tmux {
 		b.WriteString("if command -v tmux >/dev/null 2>&1; then\n")
 		b.WriteString("  if tmux has-session -t \"$SESSION\" 2>/dev/null; then\n")
-		b.WriteString("    tmux send-keys -t \"$SESSION\" exit Enter\n")
+		b.WriteString("    echo \"[$(date '+%Y-%m-%d %H:%M:%S')] watcher: session $SESSION already exists — killing it, relaunching fresh\" >> \"$LOG\" 2>/dev/null || true\n")
+		// Decisive replacement: send-keys 'exit' can silently fail on a stuck
+		// pane and leave the duplicate-session error for new-session.
+		b.WriteString("    tmux kill-session -t \"$SESSION\" 2>>\"$LOG\"\n")
 		b.WriteString("    sleep 1\n")
 		b.WriteString("  fi\n")
 		// One quoted string: tmux wraps the command in sh -c itself.
-		b.WriteString("  tmux new-session -d -s \"$SESSION\" " + quote(cmdline) + "\n")
+		// stderr of new-session itself (socket problems, duplicates) → $LOG.
+		b.WriteString("  tmux new-session -d -s \"$SESSION\" " + quote(cmdline) + " 2>>\"$LOG\" && echo \"[$(date '+%Y-%m-%d %H:%M:%S')] watcher: tmux session $SESSION started\" >> \"$LOG\" || echo \"[$(date '+%Y-%m-%d %H:%M:%S')] watcher: tmux new-session FAILED for $SESSION (see above)\" >> \"$LOG\"\n")
 		b.WriteString("else\n")
+		b.WriteString("  echo \"[$(date '+%Y-%m-%d %H:%M:%S')] watcher: tmux not found — background fallback launch\" >> \"$LOG\" 2>/dev/null || true\n")
 		b.WriteString("  " + cmdline + " >> \"$LOG\" 2>&1 &\n")
 		b.WriteString("fi\n")
 	} else {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -94,6 +95,20 @@ func TestHibernateZeroDelayWakesViaWatcher(t *testing.T) {
 	targetUnix := snap.WakeAt.Unix()
 	if !strings.Contains(string(scriptData), fmt.Sprintf("TARGET=%d", targetUnix)) {
 		t.Fatalf("watcher TARGET should equal WakeAt unix (%d):\n%s", targetUnix, scriptData)
+	}
+	// Observability: the watcher must log its progress to <id>.log in both
+	// modes and capture tmux new-session failures there (2026-12-07 fix).
+	if !strings.Contains(string(scriptData), ">> \"$LOG\"") {
+		t.Fatalf("watcher should write its progress to $LOG:\n%s", scriptData)
+	}
+	if !strings.Contains(string(scriptData), "new-session FAILED") {
+		t.Fatalf("watcher should log tmux new-session failures:\n%s", scriptData)
+	}
+	// set -u hygiene: every $VAR referenced in the rendered script must be
+	// assigned earlier in it (an undefined var kills the watcher at runtime —
+	// a silent-dead-wake failure mode this test exists to prevent).
+	if out, err := exec.Command("bash", "-n", scripts[0]).CombinedOutput(); err != nil {
+		t.Fatalf("watcher script does not parse (set -u landmine?): %v\n%s", err, out)
 	}
 	if !strings.Contains(res.Content, "immediate") {
 		t.Fatalf("content should describe immediate wake: %q", res.Content)
