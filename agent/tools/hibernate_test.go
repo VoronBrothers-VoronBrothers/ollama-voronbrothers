@@ -56,6 +56,7 @@ func TestHibernateRequiresModel(t *testing.T) {
 func TestHibernateZeroDelayWakesViaWatcher(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
+	noTmuxWaitPane(t)
 	tool := &Hibernate{}
 	res, err := tool.Execute(context.Background(), agent.ToolContext{Model: "test-model", WorkingDir: dir}, map[string]any{
 		"wake_note":          "zero-delay wake test",
@@ -132,6 +133,7 @@ func TestHibernateZeroDelayWakesViaWatcher(t *testing.T) {
 func TestHibernateNegativeDelayNoWatcher(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
+	noTmuxWaitPane(t)
 	tool := &Hibernate{}
 	res, err := tool.Execute(context.Background(), agent.ToolContext{Model: "test-model"}, map[string]any{
 		"wake_note":          "resume here",
@@ -164,6 +166,7 @@ func TestHibernateNegativeDelayNoWatcher(t *testing.T) {
 func TestHibernateWritesSnapshotAndResult(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
+	noTmuxWaitPane(t)
 	tool := &Hibernate{}
 	// This is a unit test, but wake_after_minutes=60 means the watcher sleeps
 	// an hour — it MUST NOT be spawned for real. Swap in a no-op and restore:
@@ -342,5 +345,74 @@ func TestHibernateWatcherTmuxUsesArgv(t *testing.T) {
 	// The old, broken form must be gone for good.
 	if strings.Contains(script, `new-session -d -s "$SESSION" '`) {
 		t.Fatalf("tmux launch still passes a single sh -c string:\n%s", script)
+	}
+}
+
+// noTmuxWaitPane is a stub for startWaitSession: unit tests must never create
+// real tmux sessions (they would outlive the test run on the user's server).
+func noTmuxWaitPane(t *testing.T) {
+	t.Helper()
+	realStart := startWaitSession
+	startWaitSession = func(hibernateSnapshot) error { return nil }
+	t.Cleanup(func() { startWaitSession = realStart })
+}
+
+// TestHibernateWaitPaneCreatedAtArmTime guards the "attach and just wait"
+// requirement: the visible tmux pane must exist the moment hibernate is called
+// (with a countdown), and the watcher must respawn that same pane at wake time
+// instead of creating a second session.
+func TestHibernateWaitPaneCreatedAtArmTime(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	noTmuxWaitPane(t)
+
+	// 1) The wait script itself: countdown loop, cancel gate, no stray vars.
+	snap := hibernateSnapshot{
+		ID:      "20261206-150405-123456",
+		Model:   "fox",
+		Message: "resume the build",
+		HeldAt:  time.Date(2026, 12, 6, 15, 4, 5, 0, time.Local),
+		WakeAt:  time.Date(2026, 12, 6, 16, 4, 5, 0, time.Local),
+		Tmux:    true,
+	}
+	waitScript := renderHibernateWaitScript(snap)
+	for _, want := range []string{"hibernating: model", "Scheduled wake", "Waiting:", `-f "$SNAP"`, "TARGET="} {
+		if !strings.Contains(waitScript, want) {
+			t.Fatalf("wait script missing %q:\n%s", want, waitScript)
+		}
+	}
+
+	// 2) The watcher respawns the existing pane, it does not kill the session.
+	watcher, err := renderHibernateWatcherScript(snap)
+	if err != nil {
+		t.Fatalf("render watcher: %v", err)
+	}
+	if !strings.Contains(watcher, `tmux respawn-pane -k -t "$SESSION" -- "$EXE" tui "$MODEL" "$PROMPT"`) {
+		t.Fatalf("watcher must respawn the wait pane at wake time:\n%s", watcher)
+	}
+
+	// 3) Exit code of the rendered scripts must parse under bash -n.
+	for name, content := range map[string]string{"wait": waitScript, "watcher": watcher} {
+		path := filepath.Join(dir, name+".sh")
+		if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+		if out, err := exec.Command("bash", "-n", path).CombinedOutput(); err != nil {
+			t.Fatalf("%s script does not parse: %v\n%s", name, err, out)
+		}
+	}
+}
+
+// TestWakeLaunchArgsPerBinary guards the lama-vs-ollama relaunch mismatch:
+// `lama MODEL PROMPT` (no `tui` subcommand) vs `ollama tui MODEL PROMPT`.
+// A wrong form means the wake pane exits instantly and the sleep never resumes.
+func TestWakeLaunchArgsPerBinary(t *testing.T) {
+	if got := wakeLaunchArgs("/usr/local/bin/lama"); got != `"$EXE" "$MODEL" "$PROMPT"` {
+		t.Fatalf("lama launch args = %q", got)
+	}
+	for _, exe := range []string{"/usr/local/bin/ollama", "/tmp/ollama-patched", "ollama"} {
+		if got := wakeLaunchArgs(exe); got != `"$EXE" tui "$MODEL" "$PROMPT"` {
+			t.Fatalf("%s launch args = %q", exe, got)
+		}
 	}
 }

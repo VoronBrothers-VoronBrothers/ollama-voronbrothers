@@ -2,18 +2,44 @@
 //
 // Использование:
 //
-//	lama              → TUI с моделью из LAMA_MODEL (обязательная переменная)
-//	lama mymodel      → TUI с моделью "mymodel"
+//	lama                          → TUI с моделью из LAMA_MODEL (обязательная переменная)
+//	lama mymodel [PROMPT...]      → TUI с моделью "mymodel" (PROMPT = стартовое сообщение)
+//	lama hibernate-cancel [ID|all] [--keep-note] → отменить ожидающий сон
 package main
 
 import (
 	"os"
+	"strings"
 
 	"github.com/ollama/ollama/cmd"
 	"github.com/ollama/ollama/envconfig"
 )
 
 func main() {
+	// hibernate-cancel живёт в общем пакете cmd (снапшоты одни на ollama и lama),
+	// поэтому команда доступна и здесь — иначе сон, начатый в lama, пришлось
+	// бы отменять бинарником ollama.
+	if len(os.Args) > 1 && (os.Args[1] == "hibernate-cancel" || os.Args[1] == "hibernateCancel") {
+		keep := false
+		var rest []string
+		for _, a := range os.Args[2:] {
+			if a == "--keep-note" || a == "-keep-note" {
+				keep = true
+				continue
+			}
+			rest = append(rest, a)
+		}
+		if len(rest) > 1 {
+			os.Stderr.WriteString("lama hibernate-cancel: expected at most one ID (or \"all\")\n")
+			os.Exit(2)
+		}
+		if err := cmd.HibernateCancelHandler(rest, keep); err != nil {
+			os.Stderr.WriteString("lama: " + err.Error() + "\n")
+			os.Exit(1)
+		}
+		return
+	}
+
 	// LAMA_MODEL — обязательная (process env / ~/.ollama/env / /etc/ollama/env),
 	// встроенного fallback'а нет.
 	model := envconfig.Var("LAMA_MODEL")
@@ -23,11 +49,16 @@ func main() {
 	}
 
 	args := os.Args[1:]
+	// lama MODEL [PROMPT...] — the prompt is optional and mirrors
+	// `ollama tui MODEL PROMPT`; the hibernate watcher relaunches the model
+	// this way, delivering its parsed wake note as the first message.
+	var initialPrompt string
 	if len(args) > 0 && args[0] != "-v" && args[0] != "--version" {
 		model = args[0]
+		initialPrompt = strings.Join(args[1:], " ")
 	}
 
-	if err := cmd.LaunchModelTUI(model); err != nil {
+	if err := cmd.LaunchModelTUI(model, initialPrompt); err != nil {
 		os.Stderr.WriteString("lama: " + err.Error() + "\n")
 		os.Exit(1)
 	}

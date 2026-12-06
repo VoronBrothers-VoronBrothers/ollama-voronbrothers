@@ -94,6 +94,12 @@ func (h *hibernateSnapshot) fileName() string { return h.ID + ".json" }
 
 func (h *hibernateSnapshot) scriptName() string { return h.ID + ".sh" }
 
+// waitScriptName is the placeholder script the tmux wait pane runs while the
+// model sleeps: it prints the sleep summary and a live countdown, and exits
+// when the snapshot disappears (cancel) — otherwise the watcher respawns the
+// pane at wake time.
+func (h *hibernateSnapshot) waitScriptName() string { return h.ID + ".wait.sh" }
+
 // HibernateDir is where sleep snapshots and watcher scripts live. Exported so
 // the TUI startup sweep and tests share one location.
 func HibernateDir() string {
@@ -181,6 +187,10 @@ func (t *Hibernate) Execute(ctx context.Context, toolCtx agent.ToolContext, args
 			"To cancel: delete the snapshot file %s (or run `ollama hibernate-cancel`)",
 		now.Format(HibernateTimeFormat), snapPath, wakeDesc,
 		watcherDesc(wakeMin), snapPath)
+	if snap.Tmux && wakeMin >= 0 {
+		content += fmt.Sprintf("\nAttach to the waiting pane now: tmux attach -t %s (detach: ctrl+b d)",
+			HibernateTmuxSessionName(id))
+	}
 
 	return agent.ToolResult{
 		Content: content,
@@ -261,13 +271,101 @@ func markHibernateInPs(modelName string) {
 // This variable allows tests to inject a stub instead of spawning real
 // detached watchers (a real one with wake_after_minutes=60 would sleep an hour
 // in /tmp long after the test ends).
+// startWaitSession is injectable so tests never touch the real tmux server.
+var startWaitSession = startHibernateWaitSession
+
 var spawnHibernateWatcher = func(dir string, snap hibernateSnapshot, workDir string) error {
 	script := filepath.Join(dir, snap.scriptName())
 	content, err := renderHibernateWatcherScript(snap)
 	if err != nil {
 		return err
 	}
+	// Create the visible tmux pane NOW (not at wake time) so the user can
+	// attach immediately and watch the countdown. Best effort: without tmux
+	// the detached watcher + background relaunch still work as before.
+	if snap.Tmux {
+		_ = startWaitSession(snap)
+	}
 	return writeWatcherScriptAndStart(script, content, workDir)
+}
+
+// renderHibernateWaitScript builds the placeholder pane script: a header with
+// the model, the scheduled wake time and the wake note, then a once-per-second
+// countdown. It exits when the snapshot is deleted (cancel) or when its pane is
+// respawned by the watcher at wake time (-k kills it).
+func renderHibernateWaitScript(snap hibernateSnapshot) string {
+	wakeAt := snap.WakeAt.Format(HibernateTimeFormat)
+	if snap.WakeAt.IsZero() {
+		wakeAt = "as soon as possible"
+	}
+	var b strings.Builder
+	b.WriteString("#!/usr/bin/env bash\n")
+	b.WriteString("# ollama hibernate wait pane for sleep " + snap.ID + " (auto-generated)\n")
+	b.WriteString("set -u\n")
+	fmt.Fprintf(&b, "SNAP=%s\n", shellQuote(filepath.Join(HibernateDir(), snap.fileName())))
+	fmt.Fprintf(&b, "WAITSCRIPT=%s\n", shellQuote(filepath.Join(HibernateDir(), snap.waitScriptName())))
+	fmt.Fprintf(&b, "TARGET=%d\n", snap.WakeAt.Unix())
+	fmt.Fprintf(&b, "MODEL=%s\n", shellQuote(snap.Model))
+	fmt.Fprintf(&b, "WAKE_AT=%s\n", shellQuote(wakeAt))
+	fmt.Fprintf(&b, "SESSION=%s\n", shellQuote(HibernateTmuxSessionName(snap.ID)))
+	b.WriteString("printf '\\033[2J\\033[H'  # clear screen\n")
+	b.WriteString("echo \"zZZ  hibernating: model $MODEL\"\n")
+	b.WriteString("echo \"Scheduled wake: $WAKE_AT\"\n")
+	b.WriteString("echo \"Pane: $SESSION  (detach: ctrl+b d, reattach: tmux attach -t $SESSION)\"\n")
+	b.WriteString("echo\n")
+	b.WriteString("echo 'Wake note:'\n")
+	b.WriteString("sed -n '1,20p' \"$SNAP\" 2>/dev/null | sed 's/^/  /' || true\n")
+	b.WriteString("echo\n")
+	b.WriteString("trap 'rm -f \"$WAITSCRIPT\"; exit 0' TERM INT HUP\n")
+	b.WriteString("while [ -f \"$SNAP\" ]; do\n")
+	b.WriteString("  now=$(date +%s)\n")
+	b.WriteString("  left=$(( TARGET - now ))\n")
+	b.WriteString("  if [ \"$left\" -le 0 ]; then\n")
+	b.WriteString("    echo \"Waiting for the watcher to relaunch this pane…\"\n")
+	b.WriteString("  else\n")
+	b.WriteString("    printf '\\rWaiting: %02d:%02d:%02d remaining ' $(( left/3600 )) $(( left%3600/60 )) $(( left%60 ))\n")
+	b.WriteString("  fi\n")
+	b.WriteString("  sleep 1\n")
+	b.WriteString("done\n")
+	b.WriteString("rm -f \"$WAITSCRIPT\"\n")
+	b.WriteString("echo 'Sleep cancelled — closing this pane.'\n")
+	return b.String()
+}
+
+// startHibernateWaitSession opens the visible tmux session immediately so the
+// user can attach and wait instead of wondering whether the sleep is armed.
+// Failure is non-fatal (no tmux → detached watcher still relaunches later).
+func startHibernateWaitSession(snap hibernateSnapshot) error {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		return err
+	}
+	dir := HibernateDir()
+	script := filepath.Join(dir, snap.waitScriptName())
+	if err := os.WriteFile(script, []byte(renderHibernateWaitScript(snap)), 0o755); err != nil {
+		return err
+	}
+	session := HibernateTmuxSessionName(snap.ID)
+	// A stale session with the same id would refuse new-session; replace it.
+	_ = exec.Command("tmux", "kill-session", "-t", session).Run()
+	out, err := exec.Command("tmux", "new-session", "-d", "-s", session, "--", "/bin/bash", script).CombinedOutput()
+	if err != nil {
+		_ = os.Remove(script)
+		return fmt.Errorf("tmux new-session (%s) failed: %v: %s", session, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// wakeLaunchArgs is the command template the watcher uses to relaunch the
+// model, written in terms of the watcher's own $EXE/$MODEL/$PROMPT variables.
+// It must match the binary that armed the sleep: `ollama` takes
+// `tui MODEL PROMPT`, while the `lama` launcher takes `MODEL PROMPT` (it has
+// no `tui` subcommand). Getting this wrong relaunches nothing: the pane dies
+// with an unknown-command error and the sleep looks like a silent hang.
+func wakeLaunchArgs(exe string) string {
+	if strings.EqualFold(filepath.Base(exe), "lama") {
+		return "\"$EXE\" \"$MODEL\" \"$PROMPT\""
+	}
+	return "\"$EXE\" tui \"$MODEL\" \"$PROMPT\""
 }
 
 // renderHibernateWatcherScript builds the bash watcher text for a snapshot.
@@ -301,6 +399,7 @@ func renderHibernateWatcherScript(snap hibernateSnapshot) (string, error) {
 	fmt.Fprintf(&b, "SESSION=%s\n", quote(session))
 	fmt.Fprintf(&b, "EXE=%s\n", quote(exe))
 	fmt.Fprintf(&b, "LOG=%s\n", quote(logPath))
+	fmt.Fprintf(&b, "WAITSCRIPT=%s\n", quote(filepath.Join(dir, snap.waitScriptName())))
 	fmt.Fprintf(&b, "TARGET=%d\n", snap.WakeAt.Unix())
 	fmt.Fprintf(&b, "FALLBACK_PROMPT=%s\n", quote(fallbackPrompt))
 	b.WriteString("while :; do\n")
@@ -328,14 +427,15 @@ func renderHibernateWatcherScript(snap hibernateSnapshot) (string, error) {
 	b.WriteString("  [ -n \"$P\" ] && PROMPT=\"$P\"\n")
 	b.WriteString("fi\n")
 
-	cmdline := "$EXE tui \"$MODEL\" \"$PROMPT\""
+	launchArgs := wakeLaunchArgs(exe)
+	cmdline := launchArgs
 	// tmux argv form: when new-session gets a SINGLE command string it runs it
 	// through `sh -c` in the tmux server's environment, where the watcher's
 	// EXE/MODEL/PROMPT variables do not exist → "tui: command not found" and
 	// the pane dies instantly (the 2026-12-06 "second part never comes up" bug).
 	// Passing separate argv makes tmux exec the binary directly: no shell, no
 	// quoting, and the multi-line note survives verbatim.
-	tmuxLine := "tmux new-session -d -s \"$SESSION\" -- \"$EXE\" tui \"$MODEL\" \"$PROMPT\""
+	tmuxLine := "tmux new-session -d -s \"$SESSION\" -- " + launchArgs
 	// Observability: the watcher's own progress goes to <id>.log in BOTH modes,
 	// and tmux launch errors are captured there too. Without this a wake that
 	// dies silently leaves no trace at all (the 2026-12-06 delay=1 test failure
@@ -345,15 +445,21 @@ func renderHibernateWatcherScript(snap hibernateSnapshot) (string, error) {
 	if snap.Tmux {
 		b.WriteString("if command -v tmux >/dev/null 2>&1; then\n")
 		b.WriteString("  if tmux has-session -t \"$SESSION\" 2>/dev/null; then\n")
-		b.WriteString("    echo \"[$(date '+%Y-%m-%d %H:%M:%S')] watcher: session $SESSION already exists — killing it, relaunching fresh\" >> \"$LOG\" 2>/dev/null || true\n")
-		// Decisive replacement: send-keys 'exit' can silently fail on a stuck
-		// pane and leave the duplicate-session error for new-session.
-		b.WriteString("    tmux kill-session -t \"$SESSION\" 2>>\"$LOG\"\n")
-		b.WriteString("    sleep 1\n")
+		// The wait pane (countdown) exists since arming time: respawn it in
+		// place so a user already attached sees the TUI appear there instead
+		// of the session dying. argv form, same reason as tmuxLine.
+		b.WriteString("    rm -f \"$WAITSCRIPT\"\n")
+		b.WriteString("    echo \"[$(date '+%Y-%m-%d %H:%M:%S')] watcher: respawning pane in $SESSION with the TUI\" >> \"$LOG\" 2>/dev/null || true\n")
+		b.WriteString("    tmux respawn-pane -k -t \"$SESSION\" -- " + launchArgs + " 2>>\"$LOG\" || {\n")
+		b.WriteString("      echo \"[$(date '+%Y-%m-%d %H:%M:%S')] watcher: respawn-pane FAILED — recreating $SESSION\" >> \"$LOG\"\n")
+		b.WriteString("      tmux kill-session -t \"$SESSION\" 2>>\"$LOG\"\n")
+		b.WriteString("      sleep 1\n")
+		b.WriteString("      " + tmuxLine + " 2>>\"$LOG\" || echo \"[$(date '+%Y-%m-%d %H:%M:%S')] watcher: tmux new-session FAILED for $SESSION (see above)\" >> \"$LOG\"\n")
+		b.WriteString("    }\n")
+		b.WriteString("  else\n")
+		// No wait pane (tmux came up late or was killed): plain fresh launch.
+		b.WriteString("    " + tmuxLine + " 2>>\"$LOG\" && echo \"[$(date '+%Y-%m-%d %H:%M:%S')] watcher: tmux session $SESSION started\" >> \"$LOG\" || echo \"[$(date '+%Y-%m-%d %H:%M:%S')] watcher: tmux new-session FAILED for $SESSION (see above)\" >> \"$LOG\"\n")
 		b.WriteString("  fi\n")
-		// argv form (see tmuxLine): no sh -c wrapping, no quoting landmines.
-		// stderr of new-session itself (socket problems, duplicates) → $LOG.
-		b.WriteString(tmuxLine + " 2>>\"$LOG\" && echo \"[$(date '+%Y-%m-%d %H:%M:%S')] watcher: tmux session $SESSION started\" >> \"$LOG\" || echo \"[$(date '+%Y-%m-%d %H:%M:%S')] watcher: tmux new-session FAILED for $SESSION (see above)\" >> \"$LOG\"\n")
 		b.WriteString("else\n")
 		b.WriteString("  echo \"[$(date '+%Y-%m-%d %H:%M:%S')] watcher: tmux not found — background fallback launch\" >> \"$LOG\" 2>/dev/null || true\n")
 		b.WriteString("  " + cmdline + " >> \"$LOG\" 2>&1 &\n")

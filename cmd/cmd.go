@@ -2681,17 +2681,19 @@ Environment Variables:
 }
 
 // LaunchModelTUI starts the full bubbletea TUI chat session with the given model.
-// Used by the `lama` launcher binary.
-func LaunchModelTUI(modelName string) error {
+// Used by the `lama` launcher binary. initialPrompt is the first user message
+// (empty = none); the hibernate watcher passes its parsed wake note this way,
+// because `lama` has no `tui MODEL PROMPT` subcommand form.
+func LaunchModelTUI(modelName, initialPrompt string) error {
 	cmd := &cobra.Command{}
 	cmd.SetContext(context.Background())
 	if err := checkServerHeartbeat(cmd, nil); err != nil {
 		return fmt.Errorf("server not available: %w", err)
 	}
-	return launchInteractiveModel(cmd, modelName)
+	return launchInteractiveModel(cmd, modelName, initialPrompt)
 }
 
-func launchInteractiveModel(cmd *cobra.Command, modelName string) error {
+func launchInteractiveModel(cmd *cobra.Command, modelName, initialPrompt string) error {
 	client, err := api.ClientFromEnvironment()
 	if err != nil {
 		return err
@@ -2702,6 +2704,7 @@ func launchInteractiveModel(cmd *cobra.Command, modelName string) error {
 		Options:       map[string]any{},
 		AllowAllTools: true, // full access by default; Shift+Tab toggles review mode
 	}
+	opts.InitialPrompt = initialPrompt
 	info, err := prepareAgentModel(cmd, client, &opts, false)
 	if err != nil {
 		if handleCloudAuthorizationError(err) {
@@ -2737,7 +2740,7 @@ func runInteractiveTUI(cmd *cobra.Command) {
 		runMenu:             tui.RunMenu,
 		resolveRunModel:     launch.ResolveRunModel,
 		launchIntegration:   launch.LaunchIntegration,
-		runModel:            launchInteractiveModel,
+		runModel:            func(c *cobra.Command, m string) error { return launchInteractiveModel(c, m, "") },
 		accountState:        accountPrefetch.StateIfReady,
 		accountStateUpdates: accountPrefetch.StateUpdates,
 	}
@@ -2993,8 +2996,9 @@ func NewCLI() *cobra.Command {
 		Use:   "hibernate-cancel [ID|all]",
 		Short: "Cancel a pending hibernation (no arg lists them; 'all' cancels every pending sleep)",
 		Args:  cobra.MaximumNArgs(1),
-		RunE:  hibernateCancelHandler,
+		RunE:  runHibernateCancel,
 	}
+	hibernateCancelCmd.Flags().Bool("keep-note", false, "Rename the snapshot to <ID>.cancelled.json instead of deleting it (keeps the wake note)")
 
 	serveCmd := &cobra.Command{
 		Use:     "serve",
