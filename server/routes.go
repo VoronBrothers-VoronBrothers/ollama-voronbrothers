@@ -2915,16 +2915,26 @@ func (s *Server) PsHandler(c *gin.Context) {
 			contextLength = 0
 		}
 
+		// [voron] Report the weights-layer digest so `ollama ps` can show, like
+		// `ollama list`, that several running models share one GGUF blob.
+		var layerDigest string
+		if m.ManifestDigest != "" {
+			if mf, err := manifest.ParseNamedManifestForRunner(model.ParseName(m.Name), ""); err == nil {
+				layerDigest = weightsDigest(mf)
+			}
+		}
+
 		mr := api.ProcessModelResponse{
-			Model:         displayName,
-			Name:          displayName,
-			Size:          v.size,
-			SizeVRAM:      v.sizeVRAM,
-			Digest:        digest,
-			Details:       modelDetails,
-			ExpiresAt:     v.expiresAt,
-			ContextLength: contextLength,
-			Runner:        runner,
+			Model:            displayName,
+			Name:             displayName,
+			Size:             v.size,
+			SizeVRAM:         v.sizeVRAM,
+			Digest:           digest,
+			ModelLayerDigest: layerDigest,
+			Details:          modelDetails,
+			ExpiresAt:        v.expiresAt,
+			ContextLength:    contextLength,
+			Runner:           runner,
 		}
 
 		models = append(models, mr)

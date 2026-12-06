@@ -1057,32 +1057,36 @@ type ProcessResponse struct {
 
 // ListModelResponse is a single model description in [ListResponse].
 type ListModelResponse struct {
-	Name         string             `json:"name"`
-	Model        string             `json:"model"`
-	RemoteModel  string             `json:"remote_model,omitempty"`
-	RemoteHost   string             `json:"remote_host,omitempty"`
-	ModifiedAt   time.Time          `json:"modified_at"`
-	Size         int64              `json:"size"`
-	Digest       string             `json:"digest"`
+	Name        string    `json:"name"`
+	Model       string    `json:"model"`
+	RemoteModel string    `json:"remote_model,omitempty"`
+	RemoteHost  string    `json:"remote_host,omitempty"`
+	ModifiedAt  time.Time `json:"modified_at"`
+	Size        int64     `json:"size"`
+	Digest      string    `json:"digest"`
 	// [voron] Digest of the model (weights) layer this manifest references.
 	// When several named models share one GGUF blob, their ModelLayerDigest is
 	// identical — that's how /api/tags shows they point at the same file.
-	ModelLayerDigest string         `json:"model_layer_digest,omitempty"`
-	Details      ModelDetails       `json:"details,omitempty"`
-	Capabilities []model.Capability `json:"capabilities,omitempty"`
+	ModelLayerDigest string             `json:"model_layer_digest,omitempty"`
+	Details          ModelDetails       `json:"details,omitempty"`
+	Capabilities     []model.Capability `json:"capabilities,omitempty"`
 }
 
 // ProcessModelResponse is a single model description in [ProcessResponse].
 type ProcessModelResponse struct {
-	Name          string       `json:"name"`
-	Model         string       `json:"model"`
-	Size          int64        `json:"size"`
-	Digest        string       `json:"digest"`
-	Details       ModelDetails `json:"details,omitempty"`
-	ExpiresAt     time.Time    `json:"expires_at"`
-	SizeVRAM      int64        `json:"size_vram"`
-	ContextLength int          `json:"context_length"`
-	Runner        string       `json:"runner,omitempty"`
+	Name   string `json:"name"`
+	Model  string `json:"model"`
+	Size   int64  `json:"size"`
+	Digest string `json:"digest"`
+	// [voron] Digest of the model (weights) layer this manifest references —
+	// the same value /api/tags reports as model_layer_digest, so `ollama ps`
+	// shows in [brackets] that several running models share one GGUF blob.
+	ModelLayerDigest string       `json:"model_layer_digest,omitempty"`
+	Details          ModelDetails `json:"details,omitempty"`
+	ExpiresAt        time.Time    `json:"expires_at"`
+	SizeVRAM         int64        `json:"size_vram"`
+	ContextLength    int          `json:"context_length"`
+	Runner           string       `json:"runner,omitempty"`
 }
 
 type TokenResponse struct {

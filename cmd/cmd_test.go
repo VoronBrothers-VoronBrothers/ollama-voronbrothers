@@ -1031,6 +1031,58 @@ func TestListRunningHandlerShowsRunner(t *testing.T) {
 	}
 }
 
+func TestListRunningHandlerShowsLayerDigest(t *testing.T) {
+	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/ps" || r.Method != http.MethodGet {
+			http.NotFound(w, r)
+			return
+		}
+
+		if err := json.NewEncoder(w).Encode(api.ProcessResponse{
+			Models: []api.ProcessModelResponse{
+				{
+					Name:             "shared-a:latest",
+					Model:            "shared-a:latest",
+					Digest:           "1111111111111111111111111111111111111111111111111111111111111111",
+					ModelLayerDigest: "2222222222222222222222222222222222222222222222222222222222222222",
+					Size:             1024,
+					ExpiresAt:        time.Now().Add(time.Hour),
+				},
+				{
+					// no layer digest — plain ID only
+					Name:      "plain:latest",
+					Model:     "plain:latest",
+					Digest:    "3333333333333333333333333333333333333333333333333333333333333333",
+					Size:      1024,
+					ExpiresAt: time.Now().Add(time.Hour),
+				},
+			},
+		}); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
+	}))
+	t.Setenv("OLLAMA_HOST", mockServer.URL)
+	t.Cleanup(mockServer.Close)
+
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+
+	var err error
+	got := captureStdout(t, func() {
+		err = ListRunningHandler(cmd, nil)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(got, "111111111111 [222222222222]") {
+		t.Fatalf("output missing shared-layer digest in brackets:\n%s", got)
+	}
+	if strings.Contains(got, "333333333333 [") {
+		t.Fatalf("model without layer digest must not show brackets:\n%s", got)
+	}
+}
+
 func TestRunHandlerRunnerFlag(t *testing.T) {
 	showReqCh := make(chan api.ShowRequest, 1)
 	generateReqCh := make(chan api.GenerateRequest, 1)

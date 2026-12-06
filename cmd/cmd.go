@@ -1460,7 +1460,14 @@ func ListRunningHandler(cmd *cobra.Command, args []string) error {
 			if m.ContextLength > 0 {
 				ctxStr = strconv.Itoa(m.ContextLength)
 			}
-			data = append(data, []string{strconv.Itoa(i + 1), m.Name, shortDigest(m.Digest), format.HumanBytes(m.Size), procStr, ctxStr, m.Runner, until})
+			// [voron] Show the shared weights-layer digest in [brackets], like
+			// `ollama list` does, so it's visible when several running models
+			// reference the same GGUF blob.
+			id := shortDigest(m.Digest)
+			if m.ModelLayerDigest != "" && m.ModelLayerDigest != m.Digest {
+				id = fmt.Sprintf("%s [%s]", id, shortDigest(m.ModelLayerDigest))
+			}
+			data = append(data, []string{strconv.Itoa(i + 1), m.Name, id, format.HumanBytes(m.Size), procStr, ctxStr, m.Runner, until})
 		}
 	}
 
