@@ -1773,3 +1773,55 @@ func TestChatSaveAliasRussian(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDoubleEscPauseArmsAndHintsWhileRunning(t *testing.T) {
+	canceled := false
+	m := chatModel{running: true, escArmed: false}
+	m.cancel = func() { canceled = true }
+
+	// First esc while running: arms the pause and shows an English hint that
+	// must be visible even though the Working activity line is on screen.
+	updated, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if cmd != nil {
+		t.Fatal("first esc should not return a command")
+	}
+	fm := updated.(chatModel)
+	if !fm.escArmed {
+		t.Fatal("first esc should arm the double-esc pause")
+	}
+	if canceled {
+		t.Fatal("first esc must not cancel the run")
+	}
+	hint := strings.TrimSpace(stripANSI(fm.status))
+	if !strings.Contains(hint, "press esc again to pause the run") {
+		t.Fatalf("first-esc hint = %q", fm.status)
+	}
+	lines := fm.renderActionStatusLines(100)
+	joined := stripANSI(strings.Join(lines, "\n"))
+	if !strings.Contains(joined, "press esc again to pause the run") {
+		t.Fatalf("hint not rendered in action status lines while running: %q", joined)
+	}
+
+	// Second esc cancels the run and disarms.
+	updated, _ = fm.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	sm := updated.(chatModel)
+	if !canceled {
+		t.Fatal("second esc should cancel the run")
+	}
+	if sm.escArmed {
+		t.Fatal("second esc should disarm")
+	}
+	if lines := sm.renderActionStatusLines(100); len(lines) > 0 {
+		if joined := stripANSI(strings.Join(lines, "\n")); strings.Contains(joined, "press esc again") {
+			t.Fatalf("hint must disappear after pause: %q", joined)
+		}
+	}
+}
+
+func TestDisarmEscClearsArmOnOtherKey(t *testing.T) {
+	m := chatModel{escArmed: true, status: "press esc again to clear input"}
+	m.disarmEsc()
+	if m.escArmed || m.status != "ready" {
+		t.Fatalf("disarmEsc should reset state: armed=%v status=%q", m.escArmed, m.status)
+	}
+}

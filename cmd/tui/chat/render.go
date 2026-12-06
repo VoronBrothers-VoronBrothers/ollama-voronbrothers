@@ -372,6 +372,16 @@ const queuedSeparator = "  ·  "
 func (m chatModel) renderActionStatusLines(width int) []string {
 	activity := m.activityLine()
 	queued := m.queuedHint()
+	// Double-esc pause hint: must stay visible WHILE the run is active —
+	// activityLine/notifications normally suppress status text during a
+	// running turn, and the user reported never seeing the first-esc warning.
+	if escHint := m.escPauseHint(); escHint != "" {
+		line := strings.TrimSpace(escHint)
+		if queued != "" {
+			line = escHint + queuedSeparator + queued
+		}
+		return []string{chatMetaStyle.Render(clipRenderedLine(inputBoxTextIndent()+line, width))}
+	}
 	switch {
 	case activity != "":
 		line := activity
@@ -400,6 +410,16 @@ func (m chatModel) queuedHint() string {
 		first = string(r[:40]) + "…"
 	}
 	return fmt.Sprintf("⏳ queued (%d): %s", len(m.pendingPrompts), first)
+}
+
+// escPauseHint is the arm-state warning of the double-esc pause (first esc
+// arms it, second cancels the run and pauses). Only shown while a run is
+// active; renderActionStatusLines renders it on top of the Working line.
+func (m chatModel) escPauseHint() string {
+	if !m.escArmed || !(m.running || m.compacting) {
+		return ""
+	}
+	return strings.TrimSpace(m.status)
 }
 
 func transcriptInputGap(maxHeight, bottomLineCount, transcriptLineCount int) int {

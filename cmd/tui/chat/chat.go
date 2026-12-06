@@ -1050,6 +1050,13 @@ func (m *chatModel) armQuit(key, status string) {
 
 func (m chatModel) updateEsc() (tea.Model, tea.Cmd) {
 	if (m.running || m.compacting) && m.cancel != nil {
+		// Double-esc pause: first esc arms a warning, second esc cancels the
+		// run and pauses the session ("Tell the model what to do instead.").
+		if !m.escArmed {
+			m.escArmed = true
+			m.status = "press esc again to pause the run"
+			return m, nil
+		}
 		m.cancel()
 		m.disarmQuit()
 		m.escArmed = false
