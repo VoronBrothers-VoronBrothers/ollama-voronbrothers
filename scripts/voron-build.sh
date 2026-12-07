@@ -5,8 +5,12 @@
 # делает бэкап старых, атомарно подменяет (mv), проверяет.
 #
 # Использование:
-#   scripts/voron-build.sh            # та же базовая версия, дата = сегодня
-#   scripts/voron-build.sh 0.41.0     # новая upstream-база (после merge/pull)
+#   scripts/voron-build.sh            # база = max(тег апстрима, версия прошлого бина), дата сегодня
+#   scripts/voron-build.sh 0.41.0     # явно задать upstream-базу
+#
+# Переменные окружения:
+#   VORON_BUILD_DIRTY=skip   не спрашивать подтверждение при грязном дереве (CI/тесты)
+#   BIN=/путь                каталог установки бинарников (по умолчанию /usr/local/bin)
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -81,14 +85,33 @@ if [ "${1:-}" = "--fix-backup-names" ]; then
 fi
 
 # --- Версия по ранбуку §2 ---
+# Правило 3: была работа с upstream (merge/pull) → база = последний стабильный
+# тег апстрима, а НЕ версия прошлого бинарника. Ищем vMAJOR.MINOR.PATCH без
+# суффиксов (rc/beta/наши voron-теги не считаем базой).
+upstream_base() {
+    git tag -l 'v[0-9]*' 2>/dev/null \
+        | sed 's/^v//' \
+        | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' \
+        | sort -V | tail -n1 || true
+}
+# База = максимум из (последний тег апстрима, версия прошлого бина).
+# Теги в репо могут отставать (merge без тега) — старый билд базой не уменьшаем.
 prev_ollama=$(real_version "$BIN/ollama"); [ -n "$prev_ollama" ] || prev_ollama=$(strip_bak "$(latest_bak ollama)" ollama)
 prev_lama=$(real_version   "$BIN/lama");   [ -n "$prev_lama" ]   || prev_lama=$(strip_bak   "$(latest_bak lama)"   lama)
-
-new_base="${1:-${prev_ollama%%-voron*}}"
+new_base_arg="${1:-}"
+ubase=$(upstream_base)
+pbase_ollama=${prev_ollama%%-voron*}
+pbase_lama=${prev_lama%%-voron*}
+maxv() { printf '%s\n%s\n' "$1" "$2" | grep -E '^[0-9]' | sort -V | tail -n1; }
+best="$pbase_ollama"
+[ -z "$best" ] && best="$ubase"
+[ -n "$pbase_lama" ] && best=$(maxv "$best" "$pbase_lama")
+[ -n "$ubase" ] && best=$(maxv "$best" "$ubase")
+new_base="${new_base_arg:-$best}"
 [ -n "$new_base" ] || die "не удалось определить версию: передай базу аргументом, например scripts/voron-build.sh 0.41.0"
 
 # База не должна уменьшаться (sort -V: если в конце стоит prev — новая ниже)
-for p in "$prev_ollama" "$prev_lama"; do
+for p in "$pbase_ollama" "$pbase_lama"; do
     [ -z "$p" ] && continue
     if [ "$(printf '%s\n%s\n' "$new_base" "${p%%-voron*}" | sort -V | tail -n1)" != "$new_base" ]; then
         die "новая база $new_base НИЖЕ предыдущей ${p%%-voron*} (ранбук §2: версия не должна уменьшаться)"
@@ -98,6 +121,23 @@ done
 V="${new_base}-voron-$(date +%d%m%Y)"
 echo "🏷  Версия сборки: $V"
 [ -n "${prev_ollama:-}" ] && echo "   (предыдущие: ollama=$prev_ollama, lama=${prev_lama:-нет бэкапа})"
+
+# --- Защита от тихой потери изменений при пересборке из грязного дерева ---
+# Бинарник собирается из РАБОЧЕГО дерева. Если в нём есть незакоммиченные
+# правки — они попадут в сборку, но в git их не будет: следующий билд из
+# чистого коммита молча «потеряет» их. Спрашиваем confirmation (втерактивно),
+# VORON_BUILD_DIRTY=skip — пропустить вопрос (CI/тесты), =1 — собрать несмотря.
+if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
+    echo ""
+    git status --short | sed 's/^/     /'
+    if [ "${VORON_BUILD_DIRTY:-}" != "skip" ] && [ "${VORON_BUILD_DIRTY:-}" != "1" ]; then
+        read -r -p "⚠️  дерево грязное — в бинарник попадут незакоммиченные правки. Собрать? [y/N] " ans
+        case "$ans" in
+            y|Y|д|Д) echo "   (собираем как просили)" ;;
+            *) die "отмена: сначала закоммить или спрятать изменения в stash (git stash -u)" ;;
+        esac
+    fi
+fi
 
 # --- Сборка обоих бинарников ---
 echo "🔨 go build -tags sqlite_fts5 …"
