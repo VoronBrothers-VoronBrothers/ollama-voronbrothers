@@ -3012,6 +3012,16 @@ func PredictServerVRAM(modelPath string, f *gguf.Model, numCtx int) uint64 {
 // memoryParsingWriter wraps an io.Writer and parses llama-server log output
 // for buffer size lines. It updates the runner's per-device VRAM tracking.
 //
+// Buffers are keyed by (component, backend, kind, gen). `gen` separates buffer
+// groups emitted by DIFFERENT model loads inside one server process: with an
+// external draft (--spec-draft-model) or an embedded MTP context llama-server
+// prints a second round of "model/KV/compute buffer size" lines under the SAME
+// component/backend/kind names. Overwriting them (the old behavior) kept only
+// the small draft buffers, so `ollama ps` reported ~3 GB for a 27 GB model.
+// Within one generation the last value still wins (fit probes are replaced by
+// the final load). Across generations values are summed — they are separate
+// allocations that coexist in memory.
+//
 // Parsed line formats (all backends):
 //
 //	CUDA0 model buffer size =   852.89 MiB
@@ -3028,13 +3038,21 @@ type memoryParsingWriter struct {
 	inner   io.Writer
 	runner  *llamaServerRunner
 	buffers map[memoryBufferKey]memoryBuffer
+	gen     int // bumped when llama-server starts loading a draft/MTP model
 }
 
 type memoryBufferKey struct {
 	component string
 	backend   string
 	kind      string
+	gen       int // model-load generation: 0 = target, +1 per draft/MTP context load
 }
+
+// newModelLoadRegex matches lines that mark the start of an ADDITIONAL model/
+// context load inside the same llama-server process (speculative draft model or
+// embedded MTP draft context). Buffer size lines after such a marker belong to
+// the new generation and must not overwrite the target's buffers.
+var newModelLoadRegex = regexp.MustCompile(`loading draft model|creating MTP draft context`)
 
 type memoryBuffer struct {
 	bytes uint64
@@ -3098,6 +3116,9 @@ func (w *memoryParsingWriter) Write(b []byte) (int, error) {
 					w.runner.systemFreeAtLoad[devName] = mib * 1024 * 1024
 				}
 			}
+			if newModelLoadRegex.Match(b) {
+				w.gen++
+			}
 			for _, match := range offloadedLayersRegex.FindAllSubmatch(b, -1) {
 				loaded, loadedErr := strconv.ParseUint(string(match[1]), 10, 64)
 				total, totalErr := strconv.ParseUint(string(match[2]), 10, 64)
@@ -3122,6 +3143,7 @@ func (w *memoryParsingWriter) Write(b []byte) (int, error) {
 						component: string(match[1]),
 						backend:   backendName,
 						kind:      string(match[3]),
+						gen:       w.gen,
 					}] = memoryBuffer{bytes: uint64(mib * 1024 * 1024)}
 					w.updateRunnerMemoryLocked()
 				}

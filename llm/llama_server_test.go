@@ -3290,6 +3290,41 @@ func TestMemoryParsingWriter(t *testing.T) {
 			wantTotal: 16.01,
 		},
 		{
+			name: "external draft model buffers do not overwrite target buffers",
+			// Real sequence from a --spec-draft-model run (2026-12-07, fox + mtp-Q6_K):
+			// llama-server prints the target's buffer sizes, then loads the draft and
+			// prints a second round under the SAME component/backend/kind names.
+			// Overwriting kept only the small draft buffers -> `ollama ps` showed 3 GB
+			// for a 27 GB model. Draft buffers must be summed with the target's.
+			lines: []string{
+				"load_tensors:   CPU_Mapped model buffer size =  2112.00 MiB\n",
+				"load_tensors:        CUDA0 model buffer size =  7539.48 MiB\n",
+				"llama_kv_cache:      CUDA0 KV buffer size =  1282.81 MiB\n",
+				"sched_reserve:      CUDA0 compute buffer size =   873.19 MiB\n",
+				"common_speculative_init_result: loading draft model '/models/blobs/sha256-abc'\n",
+				"load_tensors:   CPU_Mapped model buffer size =   515.31 MiB\n",
+				"load_tensors:        CUDA0 model buffer size =  1190.20 MiB\n",
+				"llama_kv_cache:      CUDA0 KV buffer size =   410.50 MiB\n",
+				"sched_reserve:      CUDA0 compute buffer size =   440.75 MiB\n",
+				"h_nextn_dev_alloc:      CUDA0 h_nextn buffer size =    16.03 MiB\n",
+			},
+			wantGPU:   7539.48 + 1282.81 + 873.19 + 1190.20 + 410.50 + 440.75 + 16.03,
+			wantTotal: 2112.00 + 7539.48 + 1282.81 + 873.19 + 515.31 + 1190.20 + 410.50 + 440.75 + 16.03,
+		},
+		{
+			name: "embedded MTP draft context buffers are summed, not overwritten",
+			lines: []string{
+				"load_tensors:   CPU_Mapped model buffer size =  8992.00 MiB\n",
+				"load_tensors:        CUDA0 model buffer size =  8840.54 MiB\n",
+				"llama_kv_cache:      CUDA0 KV buffer size =  1282.81 MiB\n",
+				"common_speculative_init_result: creating MTP draft context against the target model '/m.gguf'\n",
+				"llama_kv_cache:      CUDA0 KV buffer size =   410.50 MiB\n",
+				"sched_reserve:      CUDA0 compute buffer size =   440.75 MiB\n",
+			},
+			wantGPU:   8840.54 + 1282.81 + 410.50 + 440.75,
+			wantTotal: 8992.00 + 8840.54 + 1282.81 + 410.50 + 440.75,
+		},
+		{
 			name: "fit probe buffers are replaced by final load",
 			lines: []string{
 				"load_tensors:        CUDA0 model buffer size =  1000.00 MiB\n",
