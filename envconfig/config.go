@@ -235,9 +235,15 @@ var (
 	// Off unless set to 1/t/true (ParseBool grammar, case-insensitive);
 	// 0/f/false/off disable; invalid values fall back to off.
 	EngramEmbedLazyMode = Bool("OLLAMA_ENGRAM_EMBED_LAZY_MODE_ENABLED")
+	// KvCacheDir selects the MLX persistent conversation-cache directory.
+	KvCacheDir = String("OLLAMA_KV_CACHE_DIR")
+	// KvCacheSize overrides its automatic disk capacity in bytes; zero disables it.
+	KvCacheSize = String("OLLAMA_KV_CACHE_SIZE")
+	// KvCachePolicy selects balanced, lean or warm idle-memory retention.
+	KvCachePolicy = String("OLLAMA_KV_CACHE_POLICY")
 	// NoHistory disables readline history.
 	NoHistory = Bool("OLLAMA_NOHISTORY")
-	// NoPrune disables pruning of model blobs on startup.
+	// NoPrune disables pruning of model blobs and KV caches on startup.
 	NoPrune = Bool("OLLAMA_NOPRUNE")
 	// SchedSpread allows scheduling models across all GPUs.
 	SchedSpread = Bool("OLLAMA_SCHED_SPREAD")
