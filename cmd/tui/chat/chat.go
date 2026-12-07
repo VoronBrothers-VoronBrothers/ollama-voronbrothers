@@ -554,7 +554,8 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			for _, a := range msg.result.Alarms {
 				id := m.nextAlarmID
 				m.nextAlarmID++
-				m.alarms = append(m.alarms, chatAlarm{id: id, message: a.Message})
+				firesAt := time.Now().Add(a.Delay)
+				m.alarms = append(m.alarms, chatAlarm{id: id, message: a.Message, firesAt: firesAt})
 				alarmTicks = append(alarmTicks, tea.Tick(a.Delay, func(time.Time) tea.Msg { return alarmFiredMsg{id: id} }))
 			}
 		}
@@ -673,7 +674,7 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.withFlowTranscriptFlush(nil)
 		}
 		if len(alarmTicks) > 0 {
-			m.status = "alarm set (will wake you later)"
+			m.status = m.alarmStatusText()
 			return m.withFlowTranscriptFlush(tea.Batch(alarmTicks...))
 		}
 		m.status = "ready"
@@ -1040,6 +1041,36 @@ func (m chatModel) updateCtrlD() (tea.Model, tea.Cmd) {
 
 func (m chatModel) quitCmd() tea.Cmd {
 	return tea.Quit
+}
+
+// alarmStatusText — текст статуса «будильник установлен» с временем ближайшего
+// срабатывания, чтобы пользователь видел когда его разбудят.
+func (m *chatModel) alarmStatusText() string {
+	if len(m.alarms) == 0 {
+		return "alarm set (will wake you later)"
+	}
+	next := m.alarms[0].firesAt
+	for _, a := range m.alarms[1:] {
+		if a.firesAt.Before(next) {
+			next = a.firesAt
+		}
+	}
+	return fmt.Sprintf("alarm set → %s (через %s)", next.Format("15:04:05"), humanDuration(time.Until(next)))
+}
+
+// humanDuration — «8м» / «1ч 12м» из длительности.
+func humanDuration(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	min := int(d.Minutes()) + 1 // округляем вверх, «меньше минуты» показываем как 1м
+	if min < 1 {
+		min = 1
+	}
+	if h := min / 60; h > 0 {
+		return fmt.Sprintf("%dч %dм", h, min%60)
+	}
+	return fmt.Sprintf("%dм", min)
 }
 
 func (m *chatModel) armQuit(key, status string) {

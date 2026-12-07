@@ -21,6 +21,7 @@ import (
 	coreagent "github.com/ollama/ollama/agent"
 	"github.com/ollama/ollama/api"
 	"github.com/ollama/ollama/cmd/internal/filedata"
+	"github.com/ollama/ollama/envconfig"
 )
 
 type chatSlashCommand struct {
@@ -60,6 +61,7 @@ var chatSlashCommands = []chatSlashCommand{
 	{name: "/system", usage: "/system [on|off]", description: "show or set the built-in system prompt"},
 	{name: "/skills", usage: "/skills [import codex|claude|pi | remove <name>]", description: "list, import or remove skills (hot reload keeps chat context)"},
 	{name: "/mcp", usage: "/mcp [reload]", description: "list MCP servers or reconnect them without restarting"},
+	{name: "/reload-env", description: "re-read env variables, skills and MCP; rebuild tools (aliases: /глоб-пер, /env-reload)", aliases: []string{"/глоб-пер", "/env-reload"}},
 	{name: "/compact", description: "summarize older context"},
 	{name: "/help", description: "show commands", aliases: []string{"/?"}},
 	{name: "/bye", description: "exit", aliases: []string{"/exit"}},
@@ -205,6 +207,30 @@ func (m *chatModel) submitInput(input string) (tea.Model, tea.Cmd) {
 		return m.handleAddCommand(args)
 	case command == "/mcp":
 		return m.handleMCPCommand(args)
+	case command == "/reload-env":
+		// /reload-env (алиасы /глоб-пер, /env-reload): перечитать ~/.ollama/env,
+		// скиллы и MCP и пересобрать набор инструментов без перезапуска TUI.
+		envconfig.Reload()
+		m.reloadForNewContext() // skills + tools (MCP) + system prompt
+		tools := 0
+		if m.opts.Tools != nil {
+			tools = len(m.opts.Tools.Tools())
+		}
+		var names []string
+		if fresh, err := m.reloadMCPServers(); err == nil && len(fresh) > 0 {
+			names = fresh
+		} else if m.opts.MCPServers != nil {
+			// ReloadMCPs может отсутствовать (нет MCP-конфига) — список всё равно покажем.
+			if list, err := m.opts.MCPServers(m.ctx); err == nil {
+				names = list
+			}
+		}
+		msg := fmt.Sprintf("Reloaded env variables (~/.ollama/env), skills and MCP; tools rebuilt: %d", tools)
+		if len(names) > 0 {
+			msg += "; MCP servers: " + strings.Join(names, ", ")
+		}
+		m.entries = append(m.entries, newSlashEntry(msg))
+		return *m, nil
 	case command == "/очисточередь":
 		m.pendingPrompts = nil
 		m.status = "ready"
@@ -583,9 +609,14 @@ func (m *chatModel) refreshSkillsCatalog() (*coreagent.SkillCatalog, error) {
 // reloadForNewContext refreshes the skill catalog, tool registry (including MCP
 // tools) and system prompt so a context reset picks up any skill/tool/prompt
 // changes made since the last session start. Conversation entries are untouched.
+// Env toggles (~/.ollama/env: OLLAMA_AGENT_TOOL_*, OLLAMA_AGENT_DISABLE_*) are
+// re-read first, because envconfig caches the files with sync.Once — without a
+// reload a tool toggle changed mid-session (e.g. hibernate=0) would only apply
+// after restarting the TUI / building a new binary.
 // Reload failures are non-fatal: the reset proceeds with whatever loaded successfully,
 // mirroring how /skill reload and /mcp reload treat transient errors as warnings.
 func (m *chatModel) reloadForNewContext() {
+	envconfig.Reload()
 	_, _ = m.refreshSkillsCatalog() // refreshes tools + system prompt; falls back to LoadDefaultSkills if the callback is nil
 	if m.opts.ReloadMCPs != nil {
 		if _, err := m.opts.ReloadMCPs(m.ctx); err == nil {
@@ -624,17 +655,12 @@ func (m *chatModel) refreshToolsAndSystem() {
 func (m *chatModel) handleMCPCommand(args string) (tea.Model, tea.Cmd) {
 	fields := strings.Fields(args)
 	if len(fields) == 1 && fields[0] == "reload" {
-		if m.opts.ReloadMCPs == nil {
-			m.entries = append(m.entries, newChatEntry(chatEntry{role: "error", content: "MCP reload is not available in this session."}))
-			return *m, nil
-		}
-		names, err := m.opts.ReloadMCPs(m.ctx)
+		names, err := m.reloadMCPServers()
 		if err != nil {
 			m.status = "error"
 			m.entries = append(m.entries, newChatEntry(chatEntry{role: "error", content: fmt.Sprintf("Could not reload MCP servers: %v\nPrevious connections are kept.", err)}))
 			return *m, nil
 		}
-		m.refreshToolsAndSystem()
 		if len(names) == 0 {
 			m.entries = append(m.entries, newSlashEntry("MCP config has no servers. Add servers to ~/.ollama/mcp.json, then run /mcp reload."))
 		} else {
@@ -663,6 +689,21 @@ func (m *chatModel) handleMCPCommand(args string) (tea.Model, tea.Cmd) {
 		m.entries = append(m.entries, newSlashEntry(fmt.Sprintf("MCP servers in config: %s\nRun /mcp reload to apply changes without restarting.", strings.Join(names, ", "))))
 	}
 	return *m, nil
+}
+
+// reloadMCPServers reconnects MCP servers and refreshes tools + system prompt,
+// returning the connected server names. Shared by /mcp reload and /reload-env;
+// a missing ReloadMCPs callback (session without MCP support) is not an error.
+func (m *chatModel) reloadMCPServers() ([]string, error) {
+	if m.opts.ReloadMCPs == nil {
+		return nil, nil
+	}
+	names, err := m.opts.ReloadMCPs(m.ctx)
+	if err != nil {
+		return names, err
+	}
+	m.refreshToolsAndSystem()
+	return names, nil
 }
 
 func skillsDirForDisplay(catalog *coreagent.SkillCatalog) string {

@@ -1825,3 +1825,28 @@ func TestDisarmEscClearsArmOnOtherKey(t *testing.T) {
 		t.Fatalf("disarmEsc should reset state: armed=%v status=%q", m.escArmed, m.status)
 	}
 }
+
+func TestReloadEnvCommandRegistered(t *testing.T) {
+	// /reload-env (алиасы /глоб-пер, /env-reload): перечитывает env-переменные,
+	// скиллы и MCP без перезапуска TUI. Имя/алиасы должны распознаваться и
+	// попадать в зарезервированные имена (чтобы skill не занял это имя).
+	names, _, ok := slashCommandInvocation("/reload-env")
+	if !ok || names != "/reload-env" {
+		t.Fatalf("slashCommandInvocation(/reload-env) = %q, ok=%v; want /reload-env", names, ok)
+	}
+	for _, alias := range []string{"/глоб-пер", "/env-reload"} {
+		canon, _, ok := slashCommandInvocation(alias)
+		if !ok || canon != "/reload-env" {
+			t.Errorf("alias %s should resolve to /reload-env (got %q, ok=%v)", alias, canon, ok)
+		}
+	}
+	reserved := map[string]bool{}
+	for _, n := range BuiltinSlashCommandNames() {
+		reserved[n] = true
+	}
+	for _, want := range []string{"reload-env", "глоб-пер", "env-reload"} {
+		if !reserved[want] {
+			t.Errorf("BuiltinSlashCommandNames() missing %q", want)
+		}
+	}
+}

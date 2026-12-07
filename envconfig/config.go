@@ -456,6 +456,14 @@ func ResetCacheForTest() {
 	resetCacheForTest()
 }
 
+// Reload re-parses all env layers (~/.ollama/env > process env > /etc/ollama/env)
+// so Var/ToolEnabled see edits made to the files since startup. Without this a
+// running TUI keeps stale toggle values (e.g. OLLAMA_AGENT_TOOL_HIBERNATE) until
+// restart — a tool registry rebuild still reads the cached maps, not the file.
+func Reload() {
+	resetCacheForTest()
+}
+
 // Var returns an environment variable stripped of leading and trailing quotes or spaces.
 // Canonical priority (documented in README / VORON-RUNBOOK):
 //
