@@ -23,6 +23,13 @@
 - Описание (notes) релиза пишем **на английском языке**, даже если общение идёт по-русски
 - Пример: `## Release 0.40.21-voron-08122026`, bullet-пункты изменений тоже на английском
 - Заголовок тега при этом уже сам по себе латиницей: `<upstream>-voron-<date>`
+- **Всегда добавляйте строку про возможность использовать готовые llama.cpp бинарники** (см. §8):
+  ```
+  ### 🔄 Switching llama.cpp engines without rebuilding:
+  You can use ready-made binaries from https://github.com/ggml-org/llama.cpp/releases — just point to them via the environment variable:
+  OLLAMA_WHERE_IS_MY_LLAMA_CPP=/path/to/your/build
+  See VORON-RUNBOOK.md §8 for details on how this works.
+  ```
 
 Правила определения версии:
 1. `ollama --version` → текущий номер (например `0.40.11-voron-09102026`).
@@ -165,6 +172,17 @@ OLLAMA_VULKAN, OLLAMA_IGPU_ENABLE, OLLAMA_CORS и др.
 (прецедент 10.11: LAMA_MODEL жила в zshrc, а drop-in'ов TUI не видел).
 
 ## 8. Переключение сборки llama.cpp (без пересборки Go)
+
+**Готовые бинарники для быстрой замены:** можно не собирать llama.cpp из исходников,
+а скачать готовый релиз с https://github.com/ggml-org/llama.cpp/releases и просто
+указать путь к нему через переменную `OLLAMA_WHERE_IS_MY_LLAMA_CPP` в env-файле.
+Пример активной переменной (`~/.ollama/env`):
+```bash
+# Active llama.cpp build directory (llama-server + ggml backends). Point this at
+# a new build to switch engines quickly without rebuilding ollama.
+# Default: /usr/local/lib/ollama
+OLLAMA_WHERE_IS_MY_LLAMA_CPP=/home/voron/.ollama/llama-b13045
+```
 
 Это НЕ то же, что §3 (`voron-build.sh` собирает `ollama`/`lama`/`bee` из Go-кода).
 Здесь меняется только каталог с готовыми `.so` + бинарником `llama-server`, на который
