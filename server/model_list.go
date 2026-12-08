@@ -149,6 +149,35 @@ func readManifestList(name model.Name) (*manifest.Manifest, time.Time, bool, err
 	return &parent, fi.ModTime(), true, nil
 }
 
+// readManifestParameters returns the model's stored PARAMETERs (the
+// application/vnd.ollama.image.params layer of its manifest) as a raw map so
+// they can be resolved without loading the full Model.
+func readManifestParameters(mf *manifest.Manifest) map[string]any {
+	for _, l := range mf.Layers {
+		if l.MediaType != "application/vnd.ollama.image.params" {
+			continue
+		}
+		filename, err := manifest.BlobsPath(l.Digest)
+		if err != nil {
+			slog.Debug("could not locate model parameters blob", "error", err)
+			return nil
+		}
+		f, err := os.Open(filename)
+		if err != nil {
+			slog.Debug("could not read model parameters blob", "error", err)
+			return nil
+		}
+		defer f.Close()
+		var params map[string]any
+		if err := json.NewDecoder(f).Decode(&params); err != nil {
+			slog.Debug("could not parse model parameters blob", "error", err)
+			return nil
+		}
+		return params
+	}
+	return nil
+}
+
 // displayRunnerForManifest returns the runner /api/tags reports for a
 // manifest. Legacy manifests predate runner metadata; those report the
 // default the scheduler applies for the config's weight format.
@@ -181,20 +210,35 @@ func describeModelFromManifest(name model.Name, mf *manifest.Manifest, runner st
 		modified = fi.ModTime()
 	}
 
+	// [voron] Per-model K/V cache quantization for `ollama list`. Prefer the
+	// loaded model's effective options when available; otherwise read them from
+	// the manifest parameters, with the OLLAMA_KV_CACHE_TYPE env fallback and
+	// f16 as the last resort — mirroring what a load would use.
+	var kv KVCacheTypes
+	if m != nil && len(m.Options) > 0 {
+		kv = ResolveKVCacheTypesForModel(m.Options)
+	} else if params := readManifestParameters(mf); len(params) > 0 {
+		kv = ResolveKVCacheTypesForModel(params)
+	} else {
+		kv = ResolveKVCacheTypes(api.DefaultOptions())
+	}
+
 	summary := api.ListModelResponse{
-		Model:       name.DisplayShortest(),
-		Name:        name.DisplayShortest(),
-		RemoteModel: cfg.RemoteModel,
-		RemoteHost:  cfg.RemoteHost,
-		Size:        mf.Size(),
-		Digest:      strings.TrimPrefix(mf.Digest(), "sha256:"),
-		ModifiedAt:  modified,
-	// [voron] Digest of the model (weights) layer — lets `ollama list` show
-	// that several named models share one GGUF blob.
-	ModelLayerDigest: weightsDigest(mf),
-	Details: api.ModelDetails{
-		Format:            cfg.ModelFormat,
-		Family:            cfg.ModelFamily,
+		Model:        name.DisplayShortest(),
+		Name:         name.DisplayShortest(),
+		RemoteModel:  cfg.RemoteModel,
+		RemoteHost:   cfg.RemoteHost,
+		Size:         mf.Size(),
+		Digest:       strings.TrimPrefix(mf.Digest(), "sha256:"),
+		ModifiedAt:   modified,
+		KVCacheTypeK: kv.K,
+		KVCacheTypeV: kv.V,
+		// [voron] Digest of the model (weights) layer — lets `ollama list` show
+		// that several named models share one GGUF blob.
+		ModelLayerDigest: weightsDigest(mf),
+		Details: api.ModelDetails{
+			Format:            cfg.ModelFormat,
+			Family:            cfg.ModelFamily,
 			Families:          append([]string(nil), cfg.ModelFamilies...),
 			ParameterSize:     cfg.ModelType,
 			QuantizationLevel: cfg.FileType,

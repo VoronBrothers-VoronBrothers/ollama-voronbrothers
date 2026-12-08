@@ -142,7 +142,7 @@ effect: **TUI → Service (пункт меню 3) → Effective env vars (под
 | переменная | значение | назначение |
 |---|---|---|
 | OLLAMA_KEEP_ALIVE | 20m | выгрузка модели из VRAM |
-| OLLAMA_KV_CACHE_TYPE / OLLAMA_FLASH_ATTENTION | q4_1 / 1 | KV cache + FA (5060 Ti) |
+| OLLAMA_KV_CACHE_TYPE / OLLAMA_FLASH_ATTENTION | q4_1 / 1 | KV cache + FA (5060 Ti). KV = **fallback** для моделей без `PARAMETER kv_cache_type_k/v` в Modelfile (per-model приоритетнее); `ollama list/ps` показывают K/V-колонки |
 | OLLAMA_HOST | 0.0.0.0:11434 | слушать все интерфейсы |
 | OLLAMA_MAX_LOADED_MODELS / OLLAMA_NUM_PARALLEL | 2 / 1 | лимиты VRAM и параллелизм |
 | OLLAMA_PROVIDERS_CONFIG | /home/voron/.ollama/providers.json | внешние провайдеры (нужны ACL на ~/.ollama для юзера ollama) |

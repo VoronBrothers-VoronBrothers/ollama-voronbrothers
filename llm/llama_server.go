@@ -197,16 +197,20 @@ type llamaServerRunner struct {
 }
 
 type llamaServerLaunchConfig struct {
-	modelPath            string
-	modelArch            string
-	draftType            string
-	projectors           []string
-	mmprojMemory         uint64
-	modelLayers          uint64
-	adapters             []string
-	opts                 api.Options
-	numParallel          int
-	kvCacheType          string
+	modelPath    string
+	modelArch    string
+	draftType    string
+	projectors   []string
+	mmprojMemory uint64
+	modelLayers  uint64
+	adapters     []string
+	opts         api.Options
+	numParallel  int
+	// [voron] The KV cache halves are quantized independently: kvK goes to
+	// --cache-type-k, kvV to --cache-type-v. Either may be "" (let llama-server
+	// use its own default). See llm.KVCacheDefault.
+	kvK                  string
+	kvV                  string
 	embedding            bool
 	decision             bool
 	config               LlamaServerConfig
@@ -456,9 +460,12 @@ func startLlamaServer(launch llamaServerLaunchConfig, out io.Writer) (cmd *exec.
 	// OLLAMA_ENGRAM_EMBED_LAZY_MODE_ENABLED (unset/false = off).
 	params = appendEngramLazyModeArgs(params)
 
-	// KV cache type
-	if launch.kvCacheType != "" {
-		params = append(params, "--cache-type-k", launch.kvCacheType, "--cache-type-v", launch.kvCacheType)
+	// KV cache type — keys and values separately ([voron] per-model quantization)
+	if launch.kvK != "" {
+		params = append(params, "--cache-type-k", launch.kvK)
+	}
+	if launch.kvV != "" {
+		params = append(params, "--cache-type-v", launch.kvV)
 	}
 
 	params = appendFlashAttentionArgs(params, launch.gpus)
@@ -972,7 +979,8 @@ func NewLlamaServerRunner(
 	adapters, projectors []string,
 	opts api.Options,
 	numParallel int,
-	kvCacheType string,
+	kvK string,
+	kvV string,
 	config LlamaServerConfig,
 ) (LlamaServer, error) {
 	// Check if this is an embedding model
@@ -1057,7 +1065,8 @@ func NewLlamaServerRunner(
 		adapters:     slices.Clone(adapters),
 		opts:         opts,
 		numParallel:  numParallel,
-		kvCacheType:  kvCacheType,
+		kvK:          kvK,
+		kvV:          kvV,
 		embedding:    isEmbedding,
 		decision:     decisionType != "",
 		config:       config,

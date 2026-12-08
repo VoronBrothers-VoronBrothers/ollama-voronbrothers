@@ -1956,9 +1956,9 @@ func TestListHandler(t *testing.T) {
 				{Name: "model1", Digest: "abc123abc123abc123", Size: 1024, ModifiedAt: time.Now().Add(-24 * time.Hour)},
 				{Name: "model2", Digest: "def456def456def456", Size: 2048, ModifiedAt: time.Now().Add(-48 * time.Hour)},
 			},
-			expectedOutput: "NAME      ID              SIZE      MODIFIED     \n" +
-				"model1    abc123abc123    1.0 KB    24 hours ago    \n" +
-				"model2    def456def456    2.0 KB    2 days ago      \n",
+			expectedOutput: "NAME      ID              SIZE      KV-K    KV-V    MODIFIED     \n" +
+				"model1    abc123abc123    1.0 KB    -       -       24 hours ago    \n" +
+				"model2    def456def456    2.0 KB    -       -       2 days ago      \n",
 		},
 		{
 			name: "filter models by prefix",
@@ -1967,8 +1967,8 @@ func TestListHandler(t *testing.T) {
 				{Name: "model1", Digest: "abc123abc123abc123", Size: 1024, ModifiedAt: time.Now().Add(-24 * time.Hour)},
 				{Name: "model2", Digest: "def456def456def456", Size: 2048, ModifiedAt: time.Now().Add(-24 * time.Hour)},
 			},
-			expectedOutput: "NAME      ID              SIZE      MODIFIED     \n" +
-				"model1    abc123abc123    1.0 KB    24 hours ago    \n",
+			expectedOutput: "NAME      ID              SIZE      KV-K    KV-V    MODIFIED     \n" +
+				"model1    abc123abc123    1.0 KB    -       -       24 hours ago    \n",
 		},
 		{
 			name: "external provider model without digest",
@@ -1977,9 +1977,9 @@ func TestListHandler(t *testing.T) {
 				{Name: "model1", Digest: "abc123abc123abc123", Size: 1024, ModifiedAt: time.Now().Add(-24 * time.Hour)},
 				{Name: "proxyapi/vendor/model", Model: "proxyapi/vendor/model"},
 			},
-			expectedOutput: "NAME                     ID              SIZE      MODIFIED     \n" +
-				"model1                   abc123abc123    1.0 KB    24 hours ago    \n" +
-				"proxyapi/vendor/model                    -         -               \n",
+			expectedOutput: "NAME                     ID              SIZE      KV-K    KV-V    MODIFIED     \n" +
+				"model1                   abc123abc123    1.0 KB    -       -       24 hours ago    \n" +
+				"proxyapi/vendor/model                    -         -       -       -               \n",
 		},
 		{
 			name:          "server error",

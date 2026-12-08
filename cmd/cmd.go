@@ -1390,6 +1390,17 @@ func ListHandler(cmd *cobra.Command, args []string) error {
 			if m.RemoteModel == "" && m.Digest != "" {
 				size = format.HumanBytes(m.Size)
 			}
+
+			// [voron] Per-model K/V cache quantization; a dash means the
+			// model has no cache-type parameters and no global fallback is in
+			// effect for it (e.g. proxy models).
+			kvK, kvV := m.KVCacheTypeK, m.KVCacheTypeV
+			if kvK == "" {
+				kvK = "-"
+			}
+			if kvV == "" {
+				kvV = "-"
+			}
 			if m.Digest == "" {
 				modified = "-"
 			}
@@ -1402,12 +1413,12 @@ func ListHandler(cmd *cobra.Command, args []string) error {
 				id = fmt.Sprintf("%s [%s]", id, shortDigest(m.ModelLayerDigest))
 			}
 
-			data = append(data, []string{m.Name, id, size, modified})
+			data = append(data, []string{m.Name, id, size, kvK, kvV, modified})
 		}
 	}
 
 	table := tablewriter.NewWriter(os.Stdout)
-	table.SetHeader([]string{"NAME", "ID", "SIZE", "MODIFIED"})
+	table.SetHeader([]string{"NAME", "ID", "SIZE", "KV-K", "KV-V", "MODIFIED"})
 	table.SetHeaderAlignment(tablewriter.ALIGN_LEFT)
 	table.SetAlignment(tablewriter.ALIGN_LEFT)
 	table.SetHeaderLine(false)
@@ -1460,6 +1471,15 @@ func ListRunningHandler(cmd *cobra.Command, args []string) error {
 			if m.ContextLength > 0 {
 				ctxStr = strconv.Itoa(m.ContextLength)
 			}
+			// [voron] Per-model K/V cache quantization the runner was launched
+			// with; a dash when it could not be determined.
+			kvK, kvV := m.KVCacheTypeK, m.KVCacheTypeV
+			if kvK == "" {
+				kvK = "-"
+			}
+			if kvV == "" {
+				kvV = "-"
+			}
 			// [voron] Show the shared weights-layer digest in [brackets], like
 			// `ollama list` does, so it's visible when several running models
 			// reference the same GGUF blob.
@@ -1477,12 +1497,12 @@ func ListRunningHandler(cmd *cobra.Command, args []string) error {
 			if m.HibernateWake != "" {
 				name += fmt.Sprintf(" [awoke:%s]", m.HibernateWake)
 			}
-			data = append(data, []string{strconv.Itoa(i + 1), name, id, format.HumanBytes(m.Size), procStr, ctxStr, m.Runner, until})
+			data = append(data, []string{strconv.Itoa(i + 1), name, id, format.HumanBytes(m.Size), procStr, ctxStr, kvK, kvV, m.Runner, until})
 		}
 	}
 
 	table := tablewriter.NewWriter(os.Stdout)
-	table.SetHeader([]string{"#", "NAME", "ID", "SIZE", "PROCESSOR", "CONTEXT", "RUNNER", "UNTIL"})
+	table.SetHeader([]string{"#", "NAME", "ID", "SIZE", "PROCESSOR", "CONTEXT", "KV-K", "KV-V", "RUNNER", "UNTIL"})
 	table.SetHeaderAlignment(tablewriter.ALIGN_LEFT)
 	table.SetAlignment(tablewriter.ALIGN_LEFT)
 	table.SetHeaderLine(false)

@@ -483,6 +483,19 @@ ollama show proxyapi/qwen/qwen3.8-27b   # блок System
 `$TMPDIR/ollama-spill/{hash}.txt` (на Linux: `/tmp/ollama-spill/`), а в контексте остаётся preview + путь.
 Модель решает, читать ли полный вывод через file tool.
 
+### Per-model K/V cache quantization (`kv_cache_type_k` / `kv_cache_type_v`)
+
+KV-кэш квантуется **per-модель** через PARAMETER в Modelfile; K и V задаются раздельно (llama-server: `--cache-type-k` / `--cache-type-v`):
+```
+PARAMETER kv_cache_type_k q4_1   # квант ключей
+PARAMETER kv_cache_type_v f16    # квант значений (можно другой, чем K)
+PARAMETER kv_cache_type  q8_0    # шорткат: обе половины сразу
+```
+- Приоритет: `kv_cache_type_k/v` → шорткат `kv_cache_type` → глобальная `OLLAMA_KV_CACHE_TYPE` (fallback для моделей без параметров) → `f16`. Значения: f32, f16, bf16, q8_0, q4_0, q4_1, iq4_nl, q5_0, q5_1; `default`/пусто = «не задан».
+- Невалидный тип НЕ роняет загрузку (llama-server иначе падает на старте без fallback): логируется warn и берётся следующий уровень приоритета. Квантованный V требует flash attention (`OLLAMA_FLASH_ATTENTION=1`).
+- `ollama list` показывает колонки **KV-K / KV-V** (пусто → `-`); `ollama ps` — то же для загруженной модели.
+- Реализация: параметры живут в `api.Runner` (значит работают и как options API); резолв — `server/kv_cache.go`, флаги llama-server — `llm/server.go`; перезагрузка runner'а при смене типа срабатывает автоматически через сравнение Options.
+
 ### Service
 
 TUI: пункт меню **Service** — сервисные операции.

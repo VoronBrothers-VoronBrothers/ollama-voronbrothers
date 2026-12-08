@@ -720,6 +720,16 @@ type Runner struct {
 	UseMMap         *bool `json:"use_mmap,omitempty"`
 	NumThread       int   `json:"num_thread,omitempty"`
 	DraftNumPredict int   `json:"draft_num_predict,omitempty"`
+
+	// [voron] Per-model K/V cache quantization. llama-server takes the two
+	// halves of the KV cache separately (--cache-type-k / --cache-type-v), so a
+	// model may keep keys at high precision and values cheaper, or vice versa.
+	// Empty means "not set here": kv_cache_type_k/v win over the shorthand
+	// kv_cache_type; an unset half falls back to the global OLLAMA_KV_CACHE_TYPE
+	// env var and finally to f16. See server/kv_cache.go.
+	KVCacheType  string `json:"kv_cache_type,omitempty"`
+	KVCacheTypeK string `json:"kv_cache_type_k,omitempty"`
+	KVCacheTypeV string `json:"kv_cache_type_v,omitempty"`
 }
 
 // SystemOneRequest is the request passed to [Client.SystemOne]. It asks a
@@ -1067,9 +1077,16 @@ type ListModelResponse struct {
 	// [voron] Digest of the model (weights) layer this manifest references.
 	// When several named models share one GGUF blob, their ModelLayerDigest is
 	// identical — that's how /api/tags shows they point at the same file.
-	ModelLayerDigest string             `json:"model_layer_digest,omitempty"`
-	Details          ModelDetails       `json:"details,omitempty"`
-	Capabilities     []model.Capability `json:"capabilities,omitempty"`
+	ModelLayerDigest string `json:"model_layer_digest,omitempty"`
+	// [voron] Per-model K/V cache quantization: what this model is launched with
+	// as --cache-type-k / --cache-type-v (llama.cpp takes the two halves of the
+	// KV cache separately). Resolved from the Modelfile PARAMETERs kv_cache_type,
+	// kv_cache_type_k and kv_cache_type_v, or inherited from OLLAMA_KV_CACHE_TYPE
+	// when the model sets none — so a listing always shows a concrete pair.
+	KVCacheTypeK string             `json:"kv_cache_type_k,omitempty"`
+	KVCacheTypeV string             `json:"kv_cache_type_v,omitempty"`
+	Details      ModelDetails       `json:"details,omitempty"`
+	Capabilities []model.Capability `json:"capabilities,omitempty"`
 }
 
 // ProcessModelResponse is a single model description in [ProcessResponse].
@@ -1081,12 +1098,18 @@ type ProcessModelResponse struct {
 	// [voron] Digest of the model (weights) layer this manifest references —
 	// the same value /api/tags reports as model_layer_digest, so `ollama ps`
 	// shows in [brackets] that several running models share one GGUF blob.
-	ModelLayerDigest string       `json:"model_layer_digest,omitempty"`
-	Details          ModelDetails `json:"details,omitempty"`
-	ExpiresAt        time.Time    `json:"expires_at"`
-	SizeVRAM         int64        `json:"size_vram"`
-	ContextLength    int          `json:"context_length"`
-	Runner           string       `json:"runner,omitempty"`
+	ModelLayerDigest string `json:"model_layer_digest,omitempty"`
+	// [voron] K/V cache quantization this running model was launched with
+	// (--cache-type-k / --cache-type-v). Resolved at load time from the model's
+	// own parameters, falling back to OLLAMA_KV_CACHE_TYPE, so `ollama ps`
+	// reports the pair actually in use even when the Modelfile is silent.
+	KVCacheTypeK  string       `json:"kv_cache_type_k,omitempty"`
+	KVCacheTypeV  string       `json:"kv_cache_type_v,omitempty"`
+	Details       ModelDetails `json:"details,omitempty"`
+	ExpiresAt     time.Time    `json:"expires_at"`
+	SizeVRAM      int64        `json:"size_vram"`
+	ContextLength int          `json:"context_length"`
+	Runner        string       `json:"runner,omitempty"`
 	// [voron] HibernateWake is the sleep id when this running model was
 	// relaunched from a hibernation (options.hibernate_wake on its runs);
 	// `ollama ps` shows it as [awoke:<id>] next to the model name.

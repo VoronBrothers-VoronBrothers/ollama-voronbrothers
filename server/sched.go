@@ -757,6 +757,10 @@ iGPUScan:
 	}
 
 	totalSize, vramSize := llama.MemorySize()
+	// [voron] Remember the K/V cache quantization this runner was actually
+	// launched with so `ollama ps` can show it: launchOpts is exactly what
+	// NewLlamaServer saw (env fallback included).
+	kvCache := ResolveKVCacheTypes(launchOpts)
 	trainContext := modelTrainContext(f)
 	if effectiveNumCtx := llama.ContextLength(); req.model.ModelPath != "" && effectiveNumCtx > 0 {
 		req.opts.NumCtx = effectiveNumCtx
@@ -774,6 +778,8 @@ iGPUScan:
 		modelKey:        schedulerModelKey(req.model),
 		llama:           llama,
 		Options:         &req.opts,
+		kvCacheK:        kvCache.K,
+		kvCacheV:        kvCache.V,
 		sessionDuration: sessionDuration,
 		gpus:            gpuIDs,
 		discreteGPUs:    discreteGPUs,
@@ -1430,6 +1436,10 @@ type runnerRef struct {
 	// is the one that armed the sleep. Cleared on unload with the runner.
 	hibernated bool
 
+	// [voron] K/V cache quantization the runner was launched with (see load).
+	kvCacheK string
+	kvCacheV string
+
 	// model is atomic so lookups can read it without contending on refMu.
 	model        atomic.Pointer[Model]
 	modelPath    string
@@ -1869,6 +1879,10 @@ type loadedModel struct {
 	sizeVRAM      int64
 	contextLength int
 	expiresAt     time.Time
+	// [voron] K/V cache quantization the runner was launched with;
+	// PsHandler reports it so `ollama ps` shows per-model cache types.
+	kvK string
+	kvV string
 	// hibernateWake is set when this runner serves a session relaunched from a
 	// hibernation; PsHandler reports it so `ollama ps` shows [awoke:<id>].
 	hibernateWake string
@@ -1905,6 +1919,8 @@ func (s *Scheduler) loadedModels() []loadedModel {
 			sizeVRAM:   int64(r.vramSize),
 			expiresAt:  r.expiresAt,
 			hibernated: r.hibernated,
+			kvK:        r.kvCacheK,
+			kvV:        r.kvCacheV,
 		}
 		if r.hibernateWake != "" {
 			rlm.hibernateWake = r.hibernateWake

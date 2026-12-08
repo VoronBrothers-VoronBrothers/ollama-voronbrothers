@@ -2959,6 +2959,10 @@ func (s *Server) PsHandler(c *gin.Context) {
 			ExpiresAt:        v.expiresAt,
 			ContextLength:    contextLength,
 			Runner:           runner,
+			// [voron] Per-model K/V cache quantization the runner was launched with;
+			// `ollama ps` prints them in dedicated columns.
+			KVCacheTypeK: v.kvK,
+			KVCacheTypeV: v.kvV,
 			// [voron] Hibernate flags: [awoke:<id>] when this runner serves a
 			// session relaunched from a hibernation; [hibernated] when the model
 			// on this runner called the hibernate tool. Seeing [awoke:<id>] on TWO

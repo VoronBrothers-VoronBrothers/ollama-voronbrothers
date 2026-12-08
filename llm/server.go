@@ -114,8 +114,21 @@ func NewLlamaServer(systemInfo ml.SystemInfo, gpus []ml.DeviceInfo, modelPath st
 		opts.NumCtx = int(trainCtx)
 	}
 
-	kvct := strings.ToLower(envconfig.KvCacheType())
-	return NewLlamaServerRunner(gpus, modelPath, f, adapters, projectors, opts, numParallel, kvct, config)
+	// [voron] Per-model K/V cache quantization: per-half model options win,
+	// then the OLLAMA_KV_CACHE_TYPE env fallback, then llama-server's own
+	// default (f16) — see ResolveKVCacheTypes.
+	kvK := strings.ToLower(envconfig.KvCacheType())
+	kvV := kvK
+	if n := normalizeLlamaServerKVCacheType(opts.KVCacheType); n != "" {
+		kvK, kvV = n, n
+	}
+	if n := normalizeLlamaServerKVCacheType(opts.KVCacheTypeK); n != "" {
+		kvK = n
+	}
+	if n := normalizeLlamaServerKVCacheType(opts.KVCacheTypeV); n != "" {
+		kvV = n
+	}
+	return NewLlamaServerRunner(gpus, modelPath, f, adapters, projectors, opts, numParallel, kvK, kvV, config)
 }
 
 // Server status types
