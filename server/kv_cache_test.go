@@ -122,6 +122,20 @@ func TestResolveKVCacheTypesPrecedence(t *testing.T) {
 	}
 }
 
+// The env fallback in llm.NewLlamaServer normalizes OLLAMA_KV_CACHE_TYPE with
+// the same list (llm.normalizeLlamaServerKVCacheType mirrors this file's), so a
+// ps-reported alias can never reach --cache-type-k/v verbatim — llama-server
+// would die at startup on an unsupported spelling.
+func TestEnvFallbackAliasNormalizesForRunnerFlags(t *testing.T) {
+	for _, in := range []string{"Q8", " q4_1 ", "HALF", "FP32"} {
+		resolved := ResolveKVCacheTypes(api.DefaultOptions()) // env fallback path
+		normed := NormalizeKVCacheType(in)
+		if normed == "" || resolved.K != normed {
+			t.Fatalf("OLLAMA_KV_CACHE_TYPE=%q: llm-path would pass %q (llama-server rejects) but ps reports %q", in, normed, resolved.K)
+		}
+	}
+}
+
 func TestResolveKVCacheTypesForModel(t *testing.T) {
 	isolatedKVEnv(t)
 	t.Setenv("OLLAMA_KV_CACHE_TYPE", "q8_0")

@@ -159,7 +159,7 @@ TUI отдельного набора не имеет — использует �
 | Переменная | Описание | По умолчанию |
 |---|---|---|
 | `OLLAMA_FLASH_ATTENTION` | Включить flash attention (нужно для KV-квантования) | off |
-| `OLLAMA_KV_CACHE_TYPE` | Квантование KV-кэша: f16 / q8_0 / q4_0 | f16 |
+| `OLLAMA_KV_CACHE_TYPE` | Квантование KV-кэша: f32 / f16 / bf16 / q8_0 / q4_0 / q4_1 / iq4_nl / q5_0 / q5_1 (алиасы: fp16/half, q8, q4, q5). Fallback — переопределяется per-model PARAMETER kv_cache_type* в Modelfile | f16 |
 | `OLLAMA_GPU_OVERHEAD` | Резерв VRAM на GPU, в байтах | 0 |
 | `OLLAMA_SCHED_SPREAD` | Размазать слои по всем GPU | false |
 | `OLLAMA_IGPU_ENABLE` | Включить встроенные GPU | — |

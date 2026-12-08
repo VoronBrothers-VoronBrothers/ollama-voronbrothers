@@ -397,15 +397,19 @@ To use quantized K/V cache with Ollama you can set the following environment var
 - `OLLAMA_KV_CACHE_TYPE` - The quantization type for the K/V cache. Default is `f16`.
 
 <Note>
-  Currently this is a global option - meaning all models will run with the
-  specified quantization type.
+  This environment variable is a fallback: models with a per-model
+  `PARAMETER kv_cache_type_k` / `kv_cache_type_v` (or the shorthand
+  `kv_cache_type`) in their Modelfile run with that quantization instead.
 </Note>
 
 The currently available K/V cache quantization types are:
 
+- `f32` - full precision for keys/values.
 - `f16` - high precision and memory usage (default).
+- `bf16` - bfloat16, where supported by the hardware/runtime.
 - `q8_0` - 8-bit quantization, uses approximately 1/2 the memory of `f16` with a very small loss in precision, this usually has no noticeable impact on the model's quality (recommended if not using f16).
-- `q4_0` - 4-bit quantization, uses approximately 1/4 the memory of `f16` with a small-medium loss in precision that may be more noticeable at higher context sizes.
+- `q4_0` / `q4_1` / `iq4_nl` - 4-bit variants.
+- `q5_0` / `q5_1` - 5-bit variants.
 
 How much the cache quantization impacts the model's response quality will depend on the model and the task. Models that have a high GQA count (e.g. Qwen2) may see a larger impact on precision from quantization than models with a low GQA count.
 

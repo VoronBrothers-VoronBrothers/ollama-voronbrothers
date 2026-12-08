@@ -117,7 +117,10 @@ func NewLlamaServer(systemInfo ml.SystemInfo, gpus []ml.DeviceInfo, modelPath st
 	// [voron] Per-model K/V cache quantization: per-half model options win,
 	// then the OLLAMA_KV_CACHE_TYPE env fallback, then llama-server's own
 	// default (f16) — see ResolveKVCacheTypes.
-	kvK := strings.ToLower(envconfig.KvCacheType())
+	// Normalize the env value too: an alias or typo there must not reach
+	// --cache-type-k/v verbatim (llama-server would die at startup), and it
+	// must match what server.ResolveKVCacheTypes normalizes for `ollama ps`.
+	kvK := normalizeLlamaServerKVCacheType(envconfig.KvCacheType())
 	kvV := kvK
 	if n := normalizeLlamaServerKVCacheType(opts.KVCacheType); n != "" {
 		kvK, kvV = n, n
