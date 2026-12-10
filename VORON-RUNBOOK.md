@@ -123,6 +123,15 @@ effect: **TUI → Service (пункт меню 3) → Effective env vars (под
 значением и слоем-победителем (`[~/.ollama/env]` / `[process env]` /
 `[/etc/ollama/env]` / `[default]`).
 
+**RULE (added 2026-12-10, image flood guard):** «во все файлы в системе которые
+отвечают за переменные оллама» = ОДИН и тот же VarSpec в `envconfig/registry.go`
++ АКТИВНАЯ строка `KEY=VALUE` (или commented-reference для serve-слоя) В ОБИХ:
+`~/.ollama/env` И `/etc/ollama/env` + строка в таблице §6 этого RUNBOOK.
+Переменная, добавленная только как VarSpec без активных копий, НЕ считается
+законченной (прецедент 10.12: OLLAMA_AGENT_MAX_HISTORY_IMAGES сначала попал
+только в registry). Verify: `grep -c KEY ~/.ollama/env /etc/ollama/env` —
+в каждом ≥1.
+
 Как читается:
 - **serve** — через `EnvironmentFile=/etc/ollama/env` в юните;
 - **TUI/lama и всё вне systemd** — Go-fallback: `envconfig.Var()` при пустом
@@ -151,6 +160,7 @@ effect: **TUI → Service (пункт меню 3) → Effective env vars (под
 | OLLAMA_AGENT_DISABLE_WEBSEARCH | 1 | web-инструменты агента выкл — поиск через скилл webq |
 | OLLAMA_AGENT_TOOL_ALARM | 1=вкл, 0=выкл (дефолт вкл) | переключатель инструмента `alarm` (будильник: отложенное сообщение модели себе); `1`=включено, `0`=выключено |
 | OLLAMA_AGENT_TOOL_HIBERNATE | 1=вкл, 0=выкл (дефолт вкл) | переключатель инструмента `hibernate` (гибернация: освобождение VRAM/RAM + автопробуждение через detached watcher, снапшоты в ~/.ollama/hibernate, отмена `ollama hibernate-cancel`); `1`=включено, `0`=выключено |
+| OLLAMA_AGENT_MAX_HISTORY_IMAGES | 8 (дефолт), 0=выкл | image flood guard: картинки view_image хранятся только у последних N img-сообщений истории, старые → маркер `[image removed from history]`; защита от re-encode исторических картинок llama.cpp mtmd при cache miss (инцидент 2026-12-09); активная копия в обоих env-файлах |
 | OLLAMA_ENGRAM_EMBED_LAZY_MODE_ENABLED | 1=вкл (дефолт выкл) | lazy-чтение engram/PLE (per_layer_token_embd) с SSD: llama-server получает `--lazy-mode on` (Qwen4 и др.). `-ot ...=CPU` не добавляется — ломает --fit (#27872) |
 | OLLAMA_WHERE_IS_MY_LLAMA_CPP | /usr/local/lib/ollama (default) | активная сборка llama.cpp (llama-server + ggml *.so); см. §8 |
 | LLAMA_ARG_BATCH / LLAMA_ARG_UBATCH | 1024 / 256 | лимиты батча prompt processing (дефолт 2048/512): короче ядра GPU → защита от watchdog-убийств длинных промптов, см. §9 |
