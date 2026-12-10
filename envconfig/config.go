@@ -326,6 +326,27 @@ var (
 	// so llama.cpp mtmd never re-encodes dozens of stale screenshots after a
 	// cache miss. 0 disables pruning entirely (escape hatch).
 	MaxHistoryImages = Uint("OLLAMA_AGENT_MAX_HISTORY_IMAGES", 8)
+	// EstImageTokens is how many vision tokens ONE attached image counts as in
+	// the compactor's token estimate (incident 2026-12-10: the estimator used
+	// to ignore images entirely, so a 57k-token text estimate hid a real
+	// ~104k prompt and auto-compaction never fired before multi-minute
+	// re-encode stalls). The value is a conservative default; per-model tuning
+	// belongs here. 0 disables image accounting (escape hatch).
+	EstImageTokens = Uint("OLLAMA_AGENT_EST_IMAGE_TOKENS", 512)
+	// StallTimeoutSec bounds how long a single streaming /api/chat request may
+	// stay silent before the client cancels it and retries (incident
+	// 2026-12-10: a 9-minute server-side prompt eval ended in HTTP 500 and
+	// killed an unattended agent run). 0 disables the watchdog.
+	StallTimeoutSec = Uint("OLLAMA_AGENT_STALL_TIMEOUT_SEC", 600)
+	// StallRetries is how many times Client.Chat re-sends a request that was
+	// canceled by the stall watchdog or died with a transport/server error.
+	StallRetries = Uint("OLLAMA_AGENT_STALL_RETRIES", 2)
+	// ViewImageMaxDim downscales images loaded via view_image so their longest
+	// side is at most this many pixels before attaching (default 1568, the
+	// usual vision-model sweet spot; 0 keeps the original resolution). Large
+	// screenshots cost one vision token per ~28x28 patch, so capping the size
+	// bounds both upload volume and server-side encode time.
+	ViewImageMaxDim = Uint("OLLAMA_AGENT_VIEW_IMAGE_MAX_DIM", 1568)
 )
 
 func Uint64(key string, defaultValue uint64) func() uint64 {

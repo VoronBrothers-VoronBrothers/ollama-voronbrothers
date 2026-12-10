@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,7 +10,11 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/ollama/ollama/envconfig"
 )
 
 func TestClientFromEnvironment(t *testing.T) {
@@ -574,4 +579,150 @@ func (r *failingReader) Read(p []byte) (int, error) {
 		return n, nil
 	}
 	return 0, r.err
+}
+
+// --- Client.Chat stall watchdog + retry (incident 2026-12-10) ---
+
+func okChatResponse(content string) []byte {
+	bts, err := json.Marshal(ChatResponse{Message: Message{Role: "assistant", Content: content}})
+	if err != nil {
+		panic(err)
+	}
+	return append(bts, '\n')
+}
+
+func newChatTestClient(t *testing.T, handler http.HandlerFunc) (*Client, func()) {
+	t.Helper()
+	ts := httptest.NewServer(handler)
+	client := NewClient(&url.URL{Scheme: "http", Host: ts.Listener.Addr().String()}, http.DefaultClient)
+	return client, ts.Close
+}
+
+// A 5xx before any chunk (the server gives up after its own long prompt eval)
+// must be retried; the second attempt succeeds.
+func TestChatRetriesServer500BeforeFirstChunk(t *testing.T) {
+	t.Setenv("OLLAMA_AGENT_STALL_TIMEOUT_SEC", "0")
+	t.Setenv("OLLAMA_AGENT_STALL_RETRIES", "2")
+	envconfig.ResetCacheForTest()
+	defer envconfig.ResetCacheForTest()
+
+	var attempts int32
+	client, closeFn := newChatTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if atomic.AddInt32(&attempts, 1) == 1 {
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"error":"deadline exceeded"}`)
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		_, _ = w.Write(okChatResponse("recovered"))
+	})
+	defer closeFn()
+
+	var got string
+	err := client.Chat(t.Context(), &ChatRequest{}, func(resp ChatResponse) error {
+		got = resp.Message.Content
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Chat after retry: %v", err)
+	}
+	if got != "recovered" || attempts != 2 {
+		t.Fatalf("got=%q attempts=%d, want recovered/2", got, attempts)
+	}
+}
+
+// A silent server (stall) must be canceled by the watchdog and retried, not
+// hang forever. Retries are limited.
+func TestChatStallWatchdogCancelsAndRetries(t *testing.T) {
+	t.Setenv("OLLAMA_AGENT_STALL_TIMEOUT_SEC", "1")
+	t.Setenv("OLLAMA_AGENT_STALL_RETRIES", "1")
+	envconfig.ResetCacheForTest()
+	defer envconfig.ResetCacheForTest()
+
+	var attempts int32
+	client := NewClient(
+		&url.URL{Scheme: "http", Host: "stall.test"},
+		&http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if atomic.AddInt32(&attempts, 1) == 1 {
+				// First attempt: block until the stall watchdog cancels the
+				// request. RoundTrip must return when req.Context() is done;
+				// sleep until then and report a transport error like net/http does.
+				for req.Context().Err() == nil {
+					time.Sleep(10 * time.Millisecond)
+				}
+				return nil, req.Context().Err()
+			}
+			body := io.NopCloser(bytes.NewReader(okChatResponse("after stall")))
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Status:     "200 OK",
+				Header:     make(http.Header),
+				Body:       body,
+			}, nil
+		})},
+	)
+
+	var got string
+	err := client.Chat(t.Context(), &ChatRequest{}, func(resp ChatResponse) error {
+		got = resp.Message.Content
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Chat after stall retry: %v", err)
+	}
+	if got != "after stall" || attempts != 2 {
+		t.Fatalf("got=%q attempts=%d, want 'after stall'/2", got, attempts)
+	}
+}
+
+// Once the model produced a chunk, a failure must NOT be retried (a resend
+// would duplicate output).
+func TestChatDoesNotRetryAfterFirstChunk(t *testing.T) {
+	t.Setenv("OLLAMA_AGENT_STALL_TIMEOUT_SEC", "0")
+	t.Setenv("OLLAMA_AGENT_STALL_RETRIES", "3")
+	envconfig.ResetCacheForTest()
+	defer envconfig.ResetCacheForTest()
+
+	var attempts int32
+	client, closeFn := newChatTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&attempts, 1)
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		flusher := w.(http.Flusher)
+		_, _ = w.Write(okChatResponse("partial"))
+		flusher.Flush()
+		// Then die mid-stream without closing cleanly.
+		panic(http.ErrAbortHandler)
+	})
+	defer closeFn()
+
+	var chunks int
+	err := client.Chat(t.Context(), &ChatRequest{}, func(resp ChatResponse) error {
+		chunks++
+		return nil
+	})
+	if err == nil {
+		t.Fatal("expected stream error after aborted response")
+	}
+	if attempts != 1 || chunks != 1 {
+		t.Fatalf("attempts=%d chunks=%d, want 1/1 (no retry after output)", attempts, chunks)
+	}
+}
+
+// isRetryableStreamError classification.
+func TestIsRetryableStreamError(t *testing.T) {
+	if isRetryableStreamError(nil) {
+		t.Fatal("nil must not be retryable")
+	}
+	if !isRetryableStreamError(StatusError{StatusCode: 500, Status: "Internal Server Error", ErrorMessage: "boom"}) {
+		t.Fatal("5xx must be retryable")
+	}
+	if isRetryableStreamError(StatusError{StatusCode: 400, Status: "Bad Request", ErrorMessage: "bad"}) {
+		t.Fatal("4xx must not be retryable")
+	}
+	if !isRetryableStreamError(io.ErrUnexpectedEOF) {
+		t.Fatal("unexpected EOF must be retryable")
+	}
+	if isRetryableStreamError(errors.New("model not found")) {
+		t.Fatal("plain errors must not be retryable")
+	}
 }

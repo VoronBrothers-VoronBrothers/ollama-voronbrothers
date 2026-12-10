@@ -21,10 +21,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"runtime"
 	"strconv"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/ollama/ollama/auth"
@@ -294,15 +297,116 @@ type ChatResponseFunc func(ChatResponse) error
 // sequence of messages which can be used to maintain chat history with a model.
 // fn is called for each response (there may be multiple responses, e.g. if case
 // streaming is enabled).
+//
+// Resilience for unattended agent runs (incidents 2026-12-09/2026-12-10):
+//   - Stall watchdog: when no response chunk arrives within
+//     OLLAMA_AGENT_STALL_TIMEOUT_SEC seconds of the last one, the request is
+//     canceled instead of hanging on a stuck/over-long server-side prompt eval.
+//   - Retry: transport errors and 5xx statuses (the server gives up after its
+//     own internal deadline) are retried up to OLLAMA_AGENT_STALL_RETRIES times,
+//     but only while no chunk has been delivered yet — once fn started seeing
+//     output, a retry would duplicate it, so those errors surface as-is.
 func (c *Client) Chat(ctx context.Context, req *ChatRequest, fn ChatResponseFunc) error {
-	return c.stream(ctx, http.MethodPost, "/api/chat", req, func(bts []byte) error {
+	streamFn := func(bts []byte) error {
 		var resp ChatResponse
 		if err := json.Unmarshal(bts, &resp); err != nil {
 			return err
 		}
-
 		return fn(resp)
-	})
+	}
+
+	timeout := time.Duration(envconfig.StallTimeoutSec()) * time.Second
+	retries := int(envconfig.StallRetries())
+	var lastErr error
+	for attempt := 0; attempt <= retries; attempt++ {
+		receivedAny, stalled := false, false
+		wrappedFn := func(bts []byte) error {
+			receivedAny = true
+			return streamFn(bts)
+		}
+
+		attemptCtx := ctx
+		if timeout > 0 {
+			// Idle watchdog: a timer that restarts on every chunk; when it fires
+			// the connection has been silent for `timeout` and we cancel this
+			// attempt. Distinct from the parent ctx (user/TUI cancel): only the
+			// watchdog sets `stalled`, which is what makes a retry safe.
+			var cancel context.CancelFunc
+			attemptCtx, cancel = context.WithCancel(ctx)
+			deadline := time.NewTimer(timeout)
+			done := make(chan struct{})
+			go func() {
+				select {
+				case <-done:
+				case <-deadline.C:
+					stalled = true
+					cancel()
+				case <-ctx.Done():
+				}
+			}()
+			wrappedFn = func(bts []byte) error {
+				receivedAny = true
+				if !deadline.Stop() {
+					<-deadline.C // drain a race between fire and stop
+				}
+				deadline.Reset(timeout)
+				return streamFn(bts)
+			}
+			defer func() {
+				close(done)
+				deadline.Stop()
+				cancel()
+			}()
+		}
+
+		err := c.stream(attemptCtx, http.MethodPost, "/api/chat", req, wrappedFn)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+
+		// Parent canceled by the caller (user/TUI/shutdown): surface immediately,
+		// never retry.
+		if ctx.Err() != nil {
+			return err
+		}
+		// Once fn saw output, a resend would duplicate content: surface as-is.
+		if receivedAny {
+			return err
+		}
+		// Retry only our own stall watchdog or transport/server-side failures.
+		if (!stalled && !isRetryableStreamError(err)) || attempt == retries {
+			return err
+		}
+		slog.Warn("chat request stalled or failed before any response; retrying",
+			"attempt", attempt+1, "of", retries+1, "stalled", stalled, "error", err)
+	}
+	return lastErr
+}
+
+// isRetryableStreamError reports whether a stream error from [Client.Chat] is
+// worth resending the whole request: transport-level failures (connection
+// reset/EOF/refused), server-side 5xx, or cancellation caused by our own stall
+// watchdog. User cancellations and non-retryable status codes are excluded.
+func isRetryableStreamError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var statusErr StatusError
+	if errors.As(err, &statusErr) {
+		return statusErr.StatusCode >= http.StatusInternalServerError
+	}
+	if errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "EOF") ||
+		strings.Contains(msg, "connection reset") ||
+		strings.Contains(msg, "tls: use of closed network connection") ||
+		strings.Contains(msg, "net/http: request canceled") // stall watchdog
 }
 
 // PullProgressFunc is a function that [Client.Pull] invokes every time there

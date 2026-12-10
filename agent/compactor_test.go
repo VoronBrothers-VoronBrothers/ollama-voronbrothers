@@ -519,6 +519,52 @@ func TestSimpleCompactorEstimateIncludesRequestPreamble(t *testing.T) {
 	}
 }
 
+// Image attachments must add a flat per-image charge to the estimator (env
+// OLLAMA_AGENT_EST_IMAGE_TOKENS, default 512): text-only history looks small
+// while real prompts with screenshots are much larger (incident 2026-12-10).
+func TestEstimateCountsImageTokens(t *testing.T) {
+	img := api.Message{Role: "user", Content: "[image attached]", Images: []api.ImageData{{1, 2, 3}}}
+	textOnly := estimateCompactionRequestTokens(CompactionRequest{
+		Messages: []api.Message{{Role: "user", Content: "tiny"}},
+	})
+	withImage := estimateCompactionRequestTokens(CompactionRequest{
+		Messages: []api.Message{{Role: "user", Content: "tiny"}, img},
+	})
+
+	charge := estimatedImageTokens()
+	if charge <= 0 {
+		t.Fatalf("default image charge = %d, want > 0", charge)
+	}
+	// The delta is the flat charge plus a handful of tokens for the message
+	// frame (role/content/base64 remnants) that survives sanitization; allow
+	// generous slack rather than pinning exact JSON tokenization.
+	if withImage-textOnly < charge || withImage-textOnly > charge+128 {
+		t.Fatalf("image delta = %d (text-only=%d, with-image=%d), want ~%d", withImage-textOnly, textOnly, withImage, charge)
+	}
+
+	// Two images double the charge.
+	two := estimateCompactionRequestTokens(CompactionRequest{
+		Messages: []api.Message{{Role: "user", Content: "tiny"}, img, img},
+	})
+	if two-withImage < charge {
+		t.Fatalf("second image delta = %d, want >= %d", two-withImage, charge)
+	}
+
+	// 0 disables the charge entirely (escape hatch).
+	t.Setenv("OLLAMA_AGENT_EST_IMAGE_TOKENS", "0")
+	resetEnvConfigCacheForTest()
+	defer resetEnvConfigCacheForTest()
+	if got := estimatedImageTokens(); got != 0 {
+		t.Fatalf("charge with env=0 = %d, want 0", got)
+	}
+	zeroImg := estimateCompactionRequestTokens(CompactionRequest{
+		Messages: []api.Message{{Role: "user", Content: "tiny"}, img},
+	})
+	if zeroImg != textOnly+estimateCompactionTokens(img.Content) && zeroImg < textOnly {
+		t.Fatalf("env=0 estimate %d inconsistent with text-only %d", zeroImg, textOnly)
+	}
+}
+
 func TestCompactionPromptFitsBudgetByTruncatingLargeToolOutput(t *testing.T) {
 	largeToolOutput := strings.Repeat("x", 10_000)
 	body, err := compactionPrompt("", []api.Message{

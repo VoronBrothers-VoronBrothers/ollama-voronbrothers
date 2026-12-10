@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 
 	"github.com/ollama/ollama/api"
+	"github.com/ollama/ollama/envconfig"
 )
 
 // Compaction wire-format. These constants and helpers are the single canonical
@@ -463,6 +465,19 @@ func estimateMessagesTokens(messages []api.Message) int {
 }
 
 func estimateCompactionRequestTokens(req CompactionRequest) int {
+	base := estimateTextOnlyRequestTokens(req)
+	// Flat per-image charge on top of the text-only estimate: images stripped
+	// from the JSON payload (raw bytes would make the estimate huge), but the
+	// vision tokens they really cost must still push auto-compaction at the
+	// right time (incident 2026-12-10).
+	return base + countImagesInMessages(req.Messages)*estimatedImageTokens()
+}
+
+// estimateTextOnlyRequestTokens estimates the prompt size counting TEXT only:
+// image attachments are stripped and NOT charged. Used by the preflight/post-
+// compaction budget checks, which guard against a too-large TEXT history; raw
+// image bytes must never inflate those (TestSessionPreflightIgnoresRawImageBytes).
+func estimateTextOnlyRequestTokens(req CompactionRequest) int {
 	requestMessages := sanitizeMessagesForEstimate(req.Messages)
 	if strings.TrimSpace(req.SystemPrompt) != "" {
 		requestMessages = make([]api.Message, 0, len(req.Messages)+1)
@@ -501,12 +516,27 @@ func (s *Session) estimateRunPromptTokens(opts RunOptions, messages []api.Messag
 	})
 }
 
+// estimateRunTextTokens is the TEXT-only variant of estimateRunPromptTokens:
+// image attachments are stripped and not charged. Preflight/post-compaction
+// budget checks use it so raw image bytes never inflate the "prompt too large"
+// error; vision-token cost is accounted for where it matters (auto-compaction
+// trigger), not in the hard preflight gate.
+func (s *Session) estimateRunTextTokens(opts RunOptions, messages []api.Message) int {
+	return estimateTextOnlyRequestTokens(CompactionRequest{
+		SystemPrompt: opts.SystemPrompt,
+		Messages:     messages,
+		Tools:        s.availableTools(),
+		Format:       opts.Format,
+		Options:      opts.Options,
+	})
+}
+
 func (s *Session) checkPreflightPromptBudget(opts RunOptions, messages []api.Message) error {
 	contextWindow := s.contextWindowTokens(opts)
 	if contextWindow <= 0 {
 		return nil
 	}
-	estimated := s.estimateRunPromptTokens(opts, messages)
+	estimated := s.estimateRunTextTokens(opts, messages)
 	if estimated < contextWindow {
 		return nil
 	}
@@ -518,7 +548,7 @@ func (s *Session) checkPostCompactionPromptBudget(opts RunOptions, messages []ap
 	if contextWindow <= 0 {
 		return nil
 	}
-	estimated := s.estimateRunPromptTokens(opts, messages)
+	estimated := s.estimateRunTextTokens(opts, messages)
 	if estimated < contextWindow {
 		return nil
 	}
@@ -531,9 +561,37 @@ func sanitizeMessagesForEstimate(messages []api.Message) []api.Message {
 		// Image token accounting is model-specific. Without the active model's
 		// tokenizer and vision accounting, raw image bytes/base64 make the
 		// estimate look much larger than the prompt the model actually sees.
+		// The per-image flat charge below recovers the missing order of magnitude
+		// without pretending to know the exact count (incident 2026-12-10: images
+		// were fully ignored, so a ~57k text estimate hid a real ~104k prompt and
+		// auto-compaction never fired before multi-minute server stalls).
 		requestMessages[i].Images = nil
 	}
 	return requestMessages
+}
+
+// estimatedImageTokens returns the flat per-image token charge used by the
+// estimator (env OLLAMA_AGENT_EST_IMAGE_TOKENS, default defaultEstImageTokens,
+// 0 disables). The envconfig var already defaults to the same value; this
+// fallback covers a nonsensical uint32 overflow.
+func estimatedImageTokens() int {
+	if n := uint(envconfig.EstImageTokens()); n <= math.MaxInt32 {
+		return int(n)
+	}
+	return defaultEstImageTokens
+}
+
+// defaultEstImageTokens mirrors envconfig.EstImageTokens' default; kept as a
+// const so the package compiles even if the registry value is removed.
+const defaultEstImageTokens = 512
+
+// countImagesInMessages counts image attachments across messages.
+func countImagesInMessages(messages []api.Message) int {
+	n := 0
+	for i := range messages {
+		n += len(messages[i].Images)
+	}
+	return n
 }
 
 func compactionFormatForEstimate(format string) (json.RawMessage, bool) {
