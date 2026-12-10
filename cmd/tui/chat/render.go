@@ -1881,10 +1881,11 @@ func (m chatModel) workingPulseFrame() string {
 
 // currentWorkingPhase returns a short label for what the model is doing now.
 // waitingPhase returns an honest status once the current server round-trip
-// has been silent for a bit. Multimodal prefill after view_image can take
+// has been silent for a while. Multimodal prefill after view_image can take
 // minutes; without this, the stale tool label made the TUI look frozen and
-// users aborted half-done prefills (which forces a full re-eval).
-const waitingPhaseThreshold = 3 * time.Second
+// users aborted half-done prefills (which forces a full re-eval). The counter
+// only appears after 60s: short round-trips were flickering it in and out.
+const waitingPhaseThreshold = 60 * time.Second
 
 func (m chatModel) waitingPhase() string {
 	if !m.awaitingModel || m.modelWaitStartedAt.IsZero() {
@@ -1895,10 +1896,7 @@ func (m chatModel) waitingPhase() string {
 		return ""
 	}
 	secs := int(d.Seconds())
-	if secs >= 60 {
-		return fmt.Sprintf("waiting %dm%02ds", secs/60, secs%60)
-	}
-	return fmt.Sprintf("waiting %ds", secs)
+	return fmt.Sprintf("waiting %dm%02ds", secs/60, secs%60)
 }
 
 func (m chatModel) currentWorkingPhase() string {
