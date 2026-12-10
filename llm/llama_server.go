@@ -462,8 +462,10 @@ func startLlamaServer(launch llamaServerLaunchConfig, out io.Writer) (cmd *exec.
 
 	// Full-size SWA cache: workaround for llama.cpp#21831 (KV-cache reuse with
 	// sliding-window attention can re-process / stall after abrupt history
-	// changes). Gated by OLLAMA_SWA_FULL (unset/false = off).
-	params = appendSwaFullArgs(params)
+	// changes — low prompt-cache similarity, multi-minute stalls). Gated by
+	// OLLAMA_SWA_FULL and only for vision/multimodal models (projectors set):
+	// text-only runs keep the smaller truncated SWA cache and save RAM.
+	params = appendSwaFullArgs(params, len(launch.projectors) > 0)
 
 	// KV cache type — keys and values separately ([voron] per-model quantization)
 	if launch.kvK != "" {
@@ -714,12 +716,18 @@ func appendEngramLazyModeArgs(params []string) []string {
 }
 
 // appendSwaFullArgs appends --swa-full when the user asks for a full-size
-// sliding-window-attention cache. Workaround for ggml-org/llama.cpp#21831:
-// on SWA models, reusing a KV cache after abrupt history changes can silently
-// trigger full re-processing and stall the server (low prompt-cache
-// similarity); keeping the full window makes long vision runs stable.
-// Gated by OLLAMA_SWA_FULL (unset/false = off; costs extra RAM).
-func appendSwaFullArgs(params []string) []string {
+// sliding-window-attention cache AND the model is multimodal. Workaround for
+// ggml-org/llama.cpp#21831: on SWA models, reusing a KV cache after abrupt
+// history changes (view_image on a big prompt) can silently trigger full
+// re-processing and stall the server (low prompt-cache similarity); keeping
+// the full window makes long vision runs stable. Gated by OLLAMA_SWA_FULL
+// (unset/false = off). visionOnly is passed from the caller as
+// len(launch.projectors) > 0: text-only models never attach images, so they
+// keep the smaller truncated cache and do not pay the extra RAM.
+func appendSwaFullArgs(params []string, visionOnly bool) []string {
+	if !visionOnly {
+		return params
+	}
 	if envconfig.SwaFull() {
 		return append(params, "--swa-full")
 	}

@@ -2249,7 +2249,7 @@ func TestAppendSwaFullArgs(t *testing.T) {
 				t.Setenv(swaEnv, tt.env)
 			}
 
-			got := appendSwaFullArgs([]string{"base"})
+			got := appendSwaFullArgs([]string{"base"}, true)
 			if !slices.Equal(got, tt.want) {
 				t.Fatalf("appendSwaFullArgs = %v, want %v", got, tt.want)
 			}
@@ -2258,10 +2258,20 @@ func TestAppendSwaFullArgs(t *testing.T) {
 
 	t.Run("appends after existing params", func(t *testing.T) {
 		t.Setenv(swaEnv, "1")
-		got := appendSwaFullArgs([]string{"base", "--load-mode", "dio"})
+		got := appendSwaFullArgs([]string{"base", "--load-mode", "dio"}, true)
 		want := []string{"base", "--load-mode", "dio", "--swa-full"}
 		if !slices.Equal(got, want) {
 			t.Fatalf("appendSwaFullArgs = %v, want %v", got, want)
+		}
+	})
+
+	// Vision gating: the full SWA cache costs RAM, so text-only models must
+	// never get --swa-full even when the user asks for it.
+	t.Run("text-only model skips flag even when enabled", func(t *testing.T) {
+		t.Setenv(swaEnv, "1")
+		got := appendSwaFullArgs([]string{"base"}, false)
+		if !slices.Equal(got, []string{"base"}) {
+			t.Fatalf("appendSwaFullArgs(text) = %v, want [base]", got)
 		}
 	})
 }

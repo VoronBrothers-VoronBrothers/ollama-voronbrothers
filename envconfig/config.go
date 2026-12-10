@@ -240,7 +240,8 @@ var (
 	// llama.cpp#21831: with SWA models, reusing a KV cache after abrupt history
 	// changes can silently re-process / mis-simulate and stall the server;
 	// --swa-full keeps prompt-cache reuse on long vision runs stable.
-	// Costs extra RAM (full window kept). Off unless set to 1/t/true
+	// Vision/multimodal models only (text-only models keep the small cache).
+	// Costs extra RAM. Off unless set to 1/t/true
 	// (ParseBool grammar, case-insensitive); 0/f/false/off disable; invalid
 	// values fall back to off.
 	SwaFull = Bool("OLLAMA_SWA_FULL")
