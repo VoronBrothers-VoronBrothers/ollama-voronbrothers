@@ -98,6 +98,8 @@ ollama stop; ollama tui lama 'ты продолжаешь задачу, конт
 Отключение через переменные окружения, напр. `OLLAMA_AGENT_DISABLE_SHELL`, `OLLAMA_AGENT_DISABLE_WEBSEARCH`,
 `OLLAMA_AGENT_DISABLE_DELEGATE`, `OLLAMA_AGENT_DISABLE_NEW_CONTEXT`; а инструменты `alarm` и `hibernate` управляются переменными `OLLAMA_AGENT_TOOL_ALARM` и `OLLAMA_AGENT_TOOL_HIBERNATE` (`1`=вкл, `0`=выкл).
 
+**Image flood guard**: картинки от `view_image` не копятся в истории навсегеда — изображения остаются только у последних N img-сообщений (по умолчанию N=8), старые заменяются текстовым маркером `[image removed from history]` (сами файлы на диске — модель может пересмотреть через `view_image`). Это ограничивает объём vision-данных на каждый ход и не даёт llama.cpp mtmd перекодировать десятки исторических картинок при cache miss (многоминутные зависания, инцидент 2026-12-09). Настройка: `OLLAMA_AGENT_MAX_HISTORY_IMAGES` (число; `0` — полностью отключить очистку; см. TUI → Service → Effective env vars, группа TUI / AGENT).
+
 Инструмент `edit` устойчив к пробельным расхождениям: если `old_text` не найден точно, но ближайшее место (≥90% Similarity) отличается только отступами в конце строк — правка применяется автоматически; неоднозначные варианты отклоняются с предложением точного совпадения.
 
 #### `new_context` — самосброс контекста моделью

@@ -6,9 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 
@@ -1276,14 +1276,11 @@ const defaultMaxHistoryImages = 8
 // images were pruned out of the history.
 const droppedImageMarker = "[image removed from history]"
 
-// maxHistoryImages resolves the image-history cap: env override wins, then
-// default; <= 0 disables pruning entirely (escape hatch).
+// maxHistoryImages resolves the image-history cap via the envconfig registry
+// (user env file > process env > /etc/ollama/env; default 8, 0 disables).
 func maxHistoryImages() int {
-	if raw := strings.TrimSpace(os.Getenv("OLLAMA_AGENT_MAX_HISTORY_IMAGES")); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil {
-			return n
-		}
-		slog.Warn("ignoring invalid OLLAMA_AGENT_MAX_HISTORY_IMAGES", "value", os.Getenv("OLLAMA_AGENT_MAX_HISTORY_IMAGES"))
+	if n := uint(envconfig.MaxHistoryImages()); n <= math.MaxInt32 {
+		return int(n)
 	}
 	return defaultMaxHistoryImages
 }

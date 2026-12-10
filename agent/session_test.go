@@ -2738,7 +2738,7 @@ func TestMaxHistoryImagesEnvOverride(t *testing.T) {
 	}
 	t.Setenv("OLLAMA_AGENT_MAX_HISTORY_IMAGES", "garbage")
 	if got := maxHistoryImages(); got != defaultMaxHistoryImages {
-		t.Fatalf("invalid env cap = %d, want fallback %d", got, defaultMaxHistoryImages)
+		t.Fatalf("invalid env cap = %d, want default %d", got, defaultMaxHistoryImages)
 	}
 	t.Setenv("OLLAMA_AGENT_MAX_HISTORY_IMAGES", "0")
 	if got := maxHistoryImages(); got != 0 {

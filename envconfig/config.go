@@ -320,6 +320,12 @@ var (
 	// no effect on GGUF transfers, which use the legacy upload/download
 	// paths.
 	MaxTransferStreams = Uint("OLLAMA_MAX_TRANSFER_STREAMS", 4)
+	// MaxHistoryImages caps how many image-bearing messages in the agent run
+	// history keep their images (image flood guard, incident 2026-12-09):
+	// older ones lose Images and get a '[image removed from history]' marker,
+	// so llama.cpp mtmd never re-encodes dozens of stale screenshots after a
+	// cache miss. 0 disables pruning entirely (escape hatch).
+	MaxHistoryImages = Uint("OLLAMA_AGENT_MAX_HISTORY_IMAGES", 8)
 )
 
 func Uint64(key string, defaultValue uint64) func() uint64 {
