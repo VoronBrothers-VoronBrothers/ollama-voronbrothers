@@ -726,3 +726,53 @@ func TestIsRetryableStreamError(t *testing.T) {
 		t.Fatal("plain errors must not be retryable")
 	}
 }
+
+// onRoundStart must fire once per HTTP attempt so clients can show "waiting"
+// while the server silently prefills (multimodal history takes minutes).
+func TestChatOnRoundStartFiresPerAttempt(t *testing.T) {
+	t.Setenv("OLLAMA_AGENT_STALL_TIMEOUT_SEC", "0")
+	t.Setenv("OLLAMA_AGENT_STALL_RETRIES", "1")
+	envconfig.ResetCacheForTest()
+	defer envconfig.ResetCacheForTest()
+
+	var attempts int32
+	client, closeFn := newChatTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if atomic.AddInt32(&attempts, 1) == 1 {
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"error":"deadline exceeded"}`)
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		_, _ = w.Write(okChatResponse("recovered"))
+	})
+	defer closeFn()
+
+	var roundStarts int32
+	err := client.Chat(t.Context(), &ChatRequest{}, func(resp ChatResponse) error { return nil }, func() {
+		atomic.AddInt32(&roundStarts, 1)
+	})
+	if err != nil {
+		t.Fatalf("Chat: %v", err)
+	}
+	if roundStarts != 2 {
+		t.Fatalf("onRoundStart calls = %d, want 2 (one per attempt)", roundStarts)
+	}
+}
+
+// Without the optional hook everything still works.
+func TestChatWithoutOnRoundStart(t *testing.T) {
+	client, closeFn := newChatTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		_, _ = w.Write(okChatResponse("plain"))
+	})
+	defer closeFn()
+
+	var got string
+	err := client.Chat(t.Context(), &ChatRequest{}, func(resp ChatResponse) error {
+		got = resp.Message.Content
+		return nil
+	})
+	if err != nil || got != "plain" {
+		t.Fatalf("got=%q err=%v, want plain/nil", got, err)
+	}
+}

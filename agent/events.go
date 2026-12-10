@@ -11,6 +11,11 @@ type EventType string
 
 const (
 	EventMessageDelta       EventType = "message_delta"
+	// EventModelRequestStarted marks the beginning of a server round-trip
+	// (before any token can stream back). During long multimodal prefill the
+	// connection stays silent for minutes; without this marker clients have
+	// no way to distinguish "thinking/working" from "frozen".
+	EventModelRequestStarted EventType = "model_request_started"
 	EventThinkingDelta      EventType = "thinking_delta"
 	EventToolCallDetected   EventType = "tool_call_detected"
 	EventToolStarted        EventType = "tool_started"

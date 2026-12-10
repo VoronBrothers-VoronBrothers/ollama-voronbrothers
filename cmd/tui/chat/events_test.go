@@ -565,3 +565,65 @@ func TestApplyAgentEventToolCallDetectedEarlyThenFinal(t *testing.T) {
 		t.Fatalf("live tool calls after final event = %#v", m.liveMessages)
 	}
 }
+
+func TestModelRequestStartedSetsWaitClock(t *testing.T) {
+	m := chatModel{running: true, awaitingModel: false}
+	before := time.Now()
+
+	m.applyAgentEvent(coreagent.Event{Type: coreagent.EventModelRequestStarted})
+
+	if !m.awaitingModel {
+		t.Fatal("awaitingModel = false, want true after model_request_started")
+	}
+	if m.modelWaitStartedAt.IsZero() || m.modelWaitStartedAt.Before(before) {
+		t.Fatalf("modelWaitStartedAt = %v, want start time >= %v", m.modelWaitStartedAt, before)
+	}
+
+	m.applyAgentEvent(coreagent.Event{Type: coreagent.EventMessageDelta, Content: "hi"})
+	if m.awaitingModel {
+		t.Fatal("awaitingModel still true after first streamed content")
+	}
+}
+
+func TestActivityLineShowsWaitingPhaseDuringPrefill(t *testing.T) {
+	m := chatModel{running: true, awaitingModel: false}
+	args := api.NewToolCallFunctionArguments()
+	args.Set("path", "/tmp/tree_spot3.png")
+
+	// Tool finished; server round-trip for the next model call begins.
+	m.applyAgentEvent(coreagent.Event{Type: coreagent.EventToolStarted, ToolCallID: "call-1", ToolName: "view_image", Args: args.ToMap()})
+	m.applyAgentEvent(coreagent.Event{Type: coreagent.EventToolFinished, ToolCallID: "call-1", ToolName: "view_image", Content: "[image]"})
+	m.applyAgentEvent(coreagent.Event{Type: coreagent.EventModelRequestStarted})
+
+	// Immediately after the round starts: still just the last tool label.
+	if line := stripANSI(m.activityLine()); !strings.Contains(line, "Working [view_image]") || strings.Contains(line, "waiting") {
+		t.Fatalf("activityLine = %q, want plain Working [view_image] right after round start", line)
+	}
+
+	// Minutes later (multimodal prefill): honest waiting counter appears.
+	m.modelWaitStartedAt = time.Now().Add(-95 * time.Second)
+	line := stripANSI(m.activityLine())
+	if !strings.Contains(line, "waiting 1m35s") {
+		t.Fatalf("activityLine = %q, want waiting 1m35s during long prefill", line)
+	}
+	if strings.Contains(line, "no data") {
+		t.Fatalf("activityLine = %q, want no stall warning while waiting phase is shown", line)
+	}
+
+	// Streaming starts: counter goes away.
+	m.applyAgentEvent(coreagent.Event{Type: coreagent.EventThinkingDelta, Thinking: "hmm"})
+	if line := stripANSI(m.activityLine()); strings.Contains(line, "waiting") {
+		t.Fatalf("activityLine = %q, want waiting gone after first token", line)
+	}
+}
+
+func TestActivityLineSuppressesNoDataWarningWhileAwaiting(t *testing.T) {
+	m := chatModel{running: true, awaitingModel: true, lastEventAt: time.Now().Add(-20 * time.Second)}
+	if line := stripANSI(m.activityLine()); strings.Contains(line, "no data") {
+		t.Fatalf("activityLine = %q, want no stall warning while awaiting model", line)
+	}
+	m.awaitingModel = false
+	if line := stripANSI(m.activityLine()); !strings.Contains(line, "no data") {
+		t.Fatalf("activityLine = %q, want stall warning when stale and not awaiting", line)
+	}
+}

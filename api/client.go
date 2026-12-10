@@ -306,7 +306,7 @@ type ChatResponseFunc func(ChatResponse) error
 //     own internal deadline) are retried up to OLLAMA_AGENT_STALL_RETRIES times,
 //     but only while no chunk has been delivered yet — once fn started seeing
 //     output, a retry would duplicate it, so those errors surface as-is.
-func (c *Client) Chat(ctx context.Context, req *ChatRequest, fn ChatResponseFunc) error {
+func (c *Client) Chat(ctx context.Context, req *ChatRequest, fn ChatResponseFunc, onRoundStart ...func()) error {
 	streamFn := func(bts []byte) error {
 		var resp ChatResponse
 		if err := json.Unmarshal(bts, &resp); err != nil {
@@ -319,6 +319,12 @@ func (c *Client) Chat(ctx context.Context, req *ChatRequest, fn ChatResponseFunc
 	retries := int(envconfig.StallRetries())
 	var lastErr error
 	for attempt := 0; attempt <= retries; attempt++ {
+		// Optional round-start hook (e.g. TUI status line): fired once per
+		// HTTP attempt — the server round-trip is about to begin and nothing
+		// streams until prefill finishes.
+		if len(onRoundStart) > 0 && onRoundStart[0] != nil {
+			onRoundStart[0]()
+		}
 		receivedAny, stalled := false, false
 		wrappedFn := func(bts []byte) error {
 			receivedAny = true

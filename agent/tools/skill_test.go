@@ -139,7 +139,7 @@ type skillTestClient struct {
 	calls     int
 }
 
-func (c *skillTestClient) Chat(_ context.Context, _ *api.ChatRequest, fn api.ChatResponseFunc) error {
+func (c *skillTestClient) Chat(_ context.Context, _ *api.ChatRequest, fn api.ChatResponseFunc, _ ...func()) error {
 	if c.calls >= len(c.responses) {
 		return nil
 	}

@@ -72,6 +72,7 @@ func (m *chatModel) resetStreamingState() {
 func (m *chatModel) resetRunState() {
 	m.finishThinkingEntry()
 	m.awaitingModel = false
+	m.modelWaitStartedAt = time.Time{}
 	m.compacting = false
 	m.compactingTokens = 0
 	m.detectedToolCalls = nil
@@ -110,6 +111,15 @@ func (m *chatModel) applyAgentEvent(event coreagent.Event) {
 	m.lastEventAt = time.Now()
 
 	switch event.Type {
+	case coreagent.EventModelRequestStarted:
+		// Server round-trip began (or a stall retry restarted it). Nothing is
+		// streamed until prefill finishes, so record the wait start for an
+		// honest "waiting" status instead of looking frozen. Only while running:
+		// compaction's own Chat call would otherwise flip this into the run line.
+		if m.running {
+			m.awaitingModel = true
+			m.modelWaitStartedAt = time.Now()
+		}
 	case coreagent.EventThinkingDelta:
 		m.awaitingModel = false
 		if event.Thinking != "" {

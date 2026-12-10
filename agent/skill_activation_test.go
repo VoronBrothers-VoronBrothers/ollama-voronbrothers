@@ -12,7 +12,7 @@ import (
 
 type skillTestClient struct{ requests []*api.ChatRequest }
 
-func (c *skillTestClient) Chat(_ context.Context, req *api.ChatRequest, fn api.ChatResponseFunc) error {
+func (c *skillTestClient) Chat(_ context.Context, req *api.ChatRequest, fn api.ChatResponseFunc, _ ...func()) error {
 	c.requests = append(c.requests, req)
 	return fn(api.ChatResponse{Message: api.Message{Role: "assistant", Content: "Done."}})
 }

@@ -46,7 +46,7 @@ type fakeClient struct {
 	err       error
 }
 
-func (c *fakeClient) Chat(ctx context.Context, req *api.ChatRequest, fn api.ChatResponseFunc) error {
+func (c *fakeClient) Chat(ctx context.Context, req *api.ChatRequest, fn api.ChatResponseFunc, _ ...func()) error {
 	c.requests = append(c.requests, req)
 	if c.calls >= len(c.responses) {
 		return nil
@@ -136,7 +136,7 @@ func TestSessionEmitsToAllSinksAfterError(t *testing.T) {
 	}
 }
 
-func (c cancelAfterToolCallClient) Chat(ctx context.Context, req *api.ChatRequest, fn api.ChatResponseFunc) error {
+func (c cancelAfterToolCallClient) Chat(ctx context.Context, req *api.ChatRequest, fn api.ChatResponseFunc, _ ...func()) error {
 	args := api.NewToolCallFunctionArguments()
 	args.Set("value", "skip me")
 	if err := fn(api.ChatResponse{Message: api.Message{Role: "assistant", ToolCalls: []api.ToolCall{{

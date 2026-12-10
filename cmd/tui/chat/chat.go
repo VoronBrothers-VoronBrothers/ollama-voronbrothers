@@ -188,6 +188,7 @@ type chatModel struct {
 	autoSendDuration   time.Duration
 	lastInputAt        time.Time
 	lastEventAt        time.Time // updated on every agent event for stall detection
+	modelWaitStartedAt time.Time // when the current server round-trip started (waiting/prefill status)
 	autoSendDirty      bool
 	initialAutoSend    bool // one-shot: reset to default after InitialPrompt fires
 	heartbeatMsg       string

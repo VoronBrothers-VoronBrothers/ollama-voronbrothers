@@ -15,7 +15,7 @@ type scriptedCompactionClient struct {
 	requests  []*api.ChatRequest
 }
 
-func (c *scriptedCompactionClient) Chat(_ context.Context, req *api.ChatRequest, fn api.ChatResponseFunc) error {
+func (c *scriptedCompactionClient) Chat(_ context.Context, req *api.ChatRequest, fn api.ChatResponseFunc, _ ...func()) error {
 	c.requests = append(c.requests, req)
 	i := len(c.requests) - 1
 	if i < len(c.responses) {

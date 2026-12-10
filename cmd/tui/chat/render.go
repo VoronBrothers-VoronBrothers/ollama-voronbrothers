@@ -1850,11 +1850,15 @@ func (m chatModel) activityLine() string {
 		if page != "" {
 			base = "Working [" + page + "]"
 		}
-		// Stall warning: no event for > threshold. Suppressed while a tool is
-		// active (long bash / edit / write runs) or the model response is
-		// awaited — silence in those states is expected, not a stall.
-		silenced := page != "" || m.awaitingModel
-		if !silenced && !m.lastEventAt.IsZero() && time.Since(m.lastEventAt) > workingStallThreshold {
+		// Waiting-for-server sub-phase: after tool results the client sends
+		// /api/chat and NOTHING streams until prefill finishes (minutes for
+		// multimodal history). Show an honest elapsed counter instead of a
+		// stale "Working [tool]" label that reads as a freeze.
+		if m.awaitingModel {
+			if wait := m.waitingPhase(); wait != "" {
+				base += " · ⏳ " + wait
+			}
+		} else if !m.lastEventAt.IsZero() && time.Since(m.lastEventAt) > workingStallThreshold {
 			secs := int(time.Since(m.lastEventAt).Seconds())
 			base += fmt.Sprintf(" ⚠️ no data %ds", secs)
 		}
@@ -1876,6 +1880,27 @@ func (m chatModel) workingPulseFrame() string {
 }
 
 // currentWorkingPhase returns a short label for what the model is doing now.
+// waitingPhase returns an honest status once the current server round-trip
+// has been silent for a bit. Multimodal prefill after view_image can take
+// minutes; without this, the stale tool label made the TUI look frozen and
+// users aborted half-done prefills (which forces a full re-eval).
+const waitingPhaseThreshold = 3 * time.Second
+
+func (m chatModel) waitingPhase() string {
+	if !m.awaitingModel || m.modelWaitStartedAt.IsZero() {
+		return ""
+	}
+	d := time.Since(m.modelWaitStartedAt)
+	if d < waitingPhaseThreshold {
+		return ""
+	}
+	secs := int(d.Seconds())
+	if secs >= 60 {
+		return fmt.Sprintf("waiting %dm%02ds", secs/60, secs%60)
+	}
+	return fmt.Sprintf("waiting %ds", secs)
+}
+
 func (m chatModel) currentWorkingPhase() string {
 	if m.thinking && m.thinkingTokens > 0 {
 		return "thinking ↓ " + formatTokenCount(m.thinkingTokens)

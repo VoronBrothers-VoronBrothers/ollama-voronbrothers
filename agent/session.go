@@ -21,7 +21,7 @@ import (
 )
 
 type ChatClient interface {
-	Chat(context.Context, *api.ChatRequest, api.ChatResponseFunc) error
+	Chat(context.Context, *api.ChatRequest, api.ChatResponseFunc, ...func()) error
 }
 
 type Session struct {
@@ -565,6 +565,11 @@ func (s *Session) chatRound(ctx context.Context, runID string, opts RunOptions, 
 	assistant := api.Message{Role: "assistant"}
 	var pendingToolCalls []api.ToolCall
 
+	// Announce the round-trip BEFORE sending: multimodal prefill can keep the
+	// connection silent for minutes; clients need this to show "waiting".
+	if err := s.emit(Event{Type: EventModelRequestStarted, RunID: meta.runID, ChatID: meta.chatID, Model: meta.model}); err != nil {
+		return assistant, pendingToolCalls, false, err
+	}
 	err := s.Client.Chat(ctx, &req, func(response api.ChatResponse) error {
 		if response.Message.Role != "" {
 			assistant.Role = response.Message.Role
