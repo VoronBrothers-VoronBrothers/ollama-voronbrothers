@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -2392,10 +2393,10 @@ func (newContextStubTool) Execute(context.Context, ToolContext, map[string]any) 
 // threshold math: compactWhen makes autoCompactionTrigger fire once the dialog
 // contains a marker string (simulating the prompt crossing the threshold).
 type fakeWarnCompactor struct {
-	compactWhen string
-	compacted   bool
+	compactWhen  string
+	compacted    bool
 	windowTokens int
-	requests    []CompactionRequest
+	requests     []CompactionRequest
 }
 
 func (c *fakeWarnCompactor) MaybeCompact(_ context.Context, req CompactionRequest) (CompactionResult, error) {
@@ -2654,5 +2655,136 @@ func TestSessionHibernateStopsRunWithWakePrompt(t *testing.T) {
 	}
 	if result.ResetContext != "" {
 		t.Fatalf("ResetContext should stay empty: %q", result.ResetContext)
+	}
+}
+
+// imageTool returns one image per Execute, like view_image does.
+type imageTestTool struct{}
+
+func (imageTestTool) Name() string        { return "img_tool" }
+func (imageTestTool) Description() string { return "returns an image" }
+func (imageTestTool) Schema() api.ToolFunction {
+	return api.ToolFunction{Name: "img_tool", Description: "returns an image"}
+}
+func (imageTestTool) RequiresApproval(map[string]any) bool { return false }
+func (imageTestTool) Execute(context.Context, ToolContext, map[string]any) (ToolResult, error) {
+	return ToolResult{Content: "image loaded", Images: []api.ImageData{{1, 2, 3}}}, nil
+}
+
+// The image flood guard must keep images only on the newest N image-bearing
+// messages; older ones lose their images and get a text marker instead.
+func TestSessionPrunesOldImagesAfterToolBatches(t *testing.T) {
+	t.Setenv("OLLAMA_AGENT_MAX_HISTORY_IMAGES", "2")
+
+	client := &fakeClient{}
+	rounds := 4
+	responses := make([][]api.ChatResponse, 0, rounds+1)
+	for i := range rounds {
+		callID := fmt.Sprintf("call-%d", i)
+		args := api.NewToolCallFunctionArguments()
+		call := api.ToolCall{ID: callID, Function: api.ToolCallFunction{Name: "img_tool", Arguments: args}}
+		chunks := []api.ChatResponse{{Message: api.Message{Role: "assistant", ToolCalls: []api.ToolCall{call}}}}
+		responses = append(responses, chunks)
+	}
+	finalChunks := []api.ChatResponse{{Message: api.Message{Role: "assistant", Content: "done"}}}
+	responses = append(responses, finalChunks)
+	client.responses = responses
+
+	registry := &Registry{}
+	registry.Register(imageTestTool{})
+
+	session := &Session{Client: client, Tools: registry, ApprovalState: approvalStateForTest(true, nil)}
+	result, err := session.Run(context.Background(), RunOptions{ChatID: "chat-1", Model: "model", NewMessages: []api.Message{{Role: "user", Content: "look at images"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	totalImages, marked := 0, 0
+	for _, msg := range result.Messages {
+		if len(msg.Images) > 0 {
+			totalImages++
+		}
+		if strings.Contains(msg.Content, droppedImageMarker) && len(msg.Images) == 0 {
+			marked++
+		}
+	}
+	if totalImages != 2 {
+		t.Fatalf("history images = %d, want 2 (cap=2)", totalImages)
+	}
+	if marked < rounds-2 {
+		t.Fatalf("marked dropped image messages = %d, want >= %d", marked, rounds-2)
+	}
+
+	lastReq := client.requests[len(client.requests)-1]
+	reqImages := 0
+	for _, msg := range lastReq.Messages {
+		if len(msg.Images) > 0 {
+			reqImages++
+		}
+	}
+	if reqImages != 2 {
+		t.Fatalf("last request images = %d, want 2", reqImages)
+	}
+}
+
+func TestMaxHistoryImagesEnvOverride(t *testing.T) {
+	t.Setenv("OLLAMA_AGENT_MAX_HISTORY_IMAGES", "")
+	if got := maxHistoryImages(); got != defaultMaxHistoryImages {
+		t.Fatalf("default cap = %d, want %d", got, defaultMaxHistoryImages)
+	}
+	t.Setenv("OLLAMA_AGENT_MAX_HISTORY_IMAGES", "42")
+	if got := maxHistoryImages(); got != 42 {
+		t.Fatalf("env cap = %d, want 42", got)
+	}
+	t.Setenv("OLLAMA_AGENT_MAX_HISTORY_IMAGES", "garbage")
+	if got := maxHistoryImages(); got != defaultMaxHistoryImages {
+		t.Fatalf("invalid env cap = %d, want fallback %d", got, defaultMaxHistoryImages)
+	}
+	t.Setenv("OLLAMA_AGENT_MAX_HISTORY_IMAGES", "0")
+	if got := maxHistoryImages(); got != 0 {
+		t.Fatalf("zero cap = %d, want 0 (pruning disabled)", got)
+	}
+}
+
+func TestPruneRunHistoryImagesKeepsNewest(t *testing.T) {
+	s := &Session{}
+	msgs := make([]api.Message, 10)
+	for i := range msgs {
+		if i%2 == 0 {
+			msgs[i] = api.Message{Role: "user", Content: fmt.Sprintf("img %d", i), Images: []api.ImageData{{byte(i)}}}
+		} else {
+			msgs[i] = api.Message{Role: "assistant", Content: fmt.Sprintf("a%d", i)}
+		}
+	}
+	t.Setenv("OLLAMA_AGENT_MAX_HISTORY_IMAGES", "2")
+	out := s.pruneRunHistoryImages(RunOptions{}, msgs)
+	imgCount, marked := 0, 0
+	for _, m := range out {
+		if len(m.Images) > 0 {
+			imgCount++
+		}
+		if strings.Contains(m.Content, droppedImageMarker) {
+			marked++
+		}
+	}
+	if imgCount != 2 || marked != 3 {
+		t.Fatalf("imgCount=%d marked=%d, want 2/3", imgCount, marked)
+	}
+	// Original messages must not be mutated (slice header copy only).
+	if len(msgs[0].Images) == 0 {
+		t.Fatal("prune mutated the input slice")
+	}
+}
+
+func TestPruneRunHistoryImagesDisabledByZero(t *testing.T) {
+	s := &Session{}
+	msgs := []api.Message{
+		{Role: "user", Content: "a", Images: []api.ImageData{{1}}},
+		{Role: "user", Content: "b", Images: []api.ImageData{{2}}},
+	}
+	t.Setenv("OLLAMA_AGENT_MAX_HISTORY_IMAGES", "0")
+	out := s.pruneRunHistoryImages(RunOptions{}, msgs)
+	if len(out[0].Images) == 0 || len(out[1].Images) == 0 {
+		t.Fatal("cap=0 must disable pruning entirely")
 	}
 }

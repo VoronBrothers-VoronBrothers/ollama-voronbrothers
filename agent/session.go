@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -439,6 +440,11 @@ func (s *Session) runModelStep(ctx context.Context, st *runState) error {
 }
 
 func (s *Session) runToolStep(ctx context.Context, st *runState) error {
+	// Image flood guard: prune old image attachments before the tool round so
+	// executeToolCalls estimates and appends against a bounded history. The
+	// newest images are attached right after this step.
+	st.messages = s.pruneRunHistoryImages(st.opts, st.messages)
+
 	batch, err := s.executeToolCalls(ctx, st.runID, st.opts, st.messages, st.pendingToolCalls)
 	if err != nil {
 		s.emit(newErrorEvent(newEventMetadata(st.runID, st.opts), err.Error()))
@@ -446,6 +452,11 @@ func (s *Session) runToolStep(ctx context.Context, st *runState) error {
 	}
 
 	st.messages = append(st.messages, batch.messages...)
+	// Image flood guard (bounded growth): prune again right after the batch so
+	// st.messages never carries more than maxHistoryImages image messages, even
+	// if compaction is skipped or fails later in this round. The newest images
+	// (this batch) are always kept.
+	st.messages = s.pruneRunHistoryImages(st.opts, st.messages)
 	st.alarms = append(st.alarms, batch.alarms...)
 	st.toolBatch = &batch
 	st.phase = runPhaseCompact
@@ -1252,6 +1263,72 @@ func sanitizeMessageForRun(msg api.Message) api.Message {
 		msg.Content = truncateToolResultContent(msg.Content)
 	}
 	return msg
+}
+
+// defaultMaxHistoryImages is how many image-bearing messages the run history
+// keeps their images. Older ones are replaced with a text marker (images stay
+// on disk; the model can re-view them). Bounds per-step upload size and, more
+// importantly, prevents llama.cpp mtmd from re-encoding every historical
+// image after a cache miss (17-minute stalls, incident 2026-12-09).
+const defaultMaxHistoryImages = 8
+
+// droppedImageMarker is appended to the content of an image message whose
+// images were pruned out of the history.
+const droppedImageMarker = "[image removed from history]"
+
+// maxHistoryImages resolves the image-history cap: env override wins, then
+// default; <= 0 disables pruning entirely (escape hatch).
+func maxHistoryImages() int {
+	if raw := strings.TrimSpace(os.Getenv("OLLAMA_AGENT_MAX_HISTORY_IMAGES")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil {
+			return n
+		}
+		slog.Warn("ignoring invalid OLLAMA_AGENT_MAX_HISTORY_IMAGES", "value", os.Getenv("OLLAMA_AGENT_MAX_HISTORY_IMAGES"))
+	}
+	return defaultMaxHistoryImages
+}
+
+// pruneRunHistoryImages keeps images only on the newest maxHistoryImages()
+// image-bearing messages; older ones get Images=nil plus a text marker. It is
+// cheap and allocation-free when nothing overflows, so it can run every tool
+// round. opts.ContextWindowTokens / num_ctx do not affect this: the cap counts
+// images, not tokens.
+func (s *Session) pruneRunHistoryImages(opts RunOptions, messages []api.Message) []api.Message {
+	limit := maxHistoryImages()
+	if limit <= 0 || len(messages) == 0 {
+		return messages
+	}
+	imageIdx := make([]int, 0)
+	for i, msg := range messages {
+		if len(msg.Images) > 0 {
+			imageIdx = append(imageIdx, i)
+		}
+	}
+	if len(imageIdx) <= limit {
+		return messages
+	}
+	dropCount := len(imageIdx) - limit
+	out := make([]api.Message, len(messages))
+	copy(out, messages)
+	for _, i := range imageIdx[:dropCount] {
+		msg := out[i]
+		msg.Images = nil
+		if !strings.Contains(msg.Content, droppedImageMarker) {
+			marker := droppedImageMarker
+			if strings.TrimSpace(msg.Content) == "" {
+				msg.Content = marker
+			} else if msg.Role != "tool" && !strings.HasSuffix(msg.Content, "\n") {
+				msg.Content += "\n"
+			}
+			if msg.Role != "tool" {
+				msg.Content += marker
+			}
+		}
+		out[i] = msg
+		slog.Info("image flood guard: dropped old image from history",
+			"role", out[i].Role, "kept", limit, "total_had", len(imageIdx))
+	}
+	return out
 }
 
 func sanitizeMessagesForRequest(messages []api.Message) []api.Message {
