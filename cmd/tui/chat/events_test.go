@@ -600,11 +600,11 @@ func TestActivityLineShowsWaitingPhaseDuringPrefill(t *testing.T) {
 		t.Fatalf("activityLine = %q, want plain Working [view_image] right after round start", line)
 	}
 
-	// Minutes later (multimodal prefill): honest waiting counter appears.
+	// Minutes later (multimodal prefill): honest waiting counter appears, in seconds.
 	m.modelWaitStartedAt = time.Now().Add(-95 * time.Second)
 	line := stripANSI(m.activityLine())
-	if !strings.Contains(line, "waiting 1m35s") {
-		t.Fatalf("activityLine = %q, want waiting 1m35s during long prefill", line)
+	if !strings.Contains(line, "waiting 95s") {
+		t.Fatalf("activityLine = %q, want waiting 95s during long prefill", line)
 	}
 	if strings.Contains(line, "no data") {
 		t.Fatalf("activityLine = %q, want no stall warning while waiting phase is shown", line)

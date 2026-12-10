@@ -21,7 +21,7 @@ type NewContext struct{}
 func (t *NewContext) Name() string { return "new_context" }
 
 func (t *NewContext) Description() string {
-	return "Clear the whole conversation context and continue in the same session with the given message as the only content. Use it when the current task is finished and the next task must start from a clean context."
+	return "Clear the whole conversation context and continue in the same session with the given message as the only content. The reset also reloads skills, MCP tools, env vars and the system prompt. Use it when the current task is finished and the next task must start from a clean context."
 }
 
 func (t *NewContext) Schema() api.ToolFunction {

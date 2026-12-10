@@ -1,6 +1,6 @@
 // Package knowledge implements a lightweight RAG index for local text files:
 // chunking of .txt/.md documents into ~500-word pieces and BM25 full-text
-// search over them via SQLite FTS5. It backs the agent knowledge_search tool
+// search over them via SQLite FTS5. It backs the agent memory_search tool
 // and the TUI "Knowledge base / RAG" menu item.
 package knowledge
 

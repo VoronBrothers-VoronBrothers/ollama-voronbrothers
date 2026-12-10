@@ -13,35 +13,32 @@ import (
 	knowledge "github.com/ollama/ollama/internal/knowledge"
 )
 
-// KnowledgeSearch is a RAG tool that searches the ~/.ollama/knowledge/ catalog.
+// KnowledgeSearch is the MEMORY search tool: RAG over ~/.ollama/knowledge/,
+// where long-term memory notes are stored. The name says "memory" on purpose:
+// models kept grepping raw files instead of using it (the indexed catalog was
+// invisible behind the generic "knowledge" wording).
 //
 // Tool description (what the model sees):
 //
-//	"Search loaded knowledge base documents for relevant information.
-//	 Use retrieved fragments as factual grounding for your answer, but keep a
-//	 natural conversational tone — do not quote sources verbatim. If no
-//	 relevant results are found, say so briefly and answer from your own
-//	 knowledge."
-//
-// Why this specific wording: after RAG search, models tend to switch to
-// flat "citation mode" (dry answers). Explicit instruction to keep natural
-// tone + limit on chunk count (≤3) mitigates this.
+//   - "Search your long-term MEMORY: past tasks, decisions, diagnoses, how
+//     things were reproduced and rolled back. Use BEFORE grepping memory
+//     files by hand — this searches the indexed catalog."
 type KnowledgeSearch struct{}
 
-func (KnowledgeSearch) Name() string { return "knowledge_search" }
+func (KnowledgeSearch) Name() string { return "memory_search" }
 
 func (KnowledgeSearch) Description() string {
-	return "Search the loaded knowledge base for relevant information about a topic."
+	return "Search your long-term MEMORY notes (~/.ollama/knowledge/) for past work: what was done, how to reproduce or roll it back. Use this instead of grep/rg over memory files — the catalog is indexed." 
 }
 
 func (KnowledgeSearch) Schema() api.ToolFunction {
 	props := api.NewToolPropertiesMap()
 	props.Set("query", api.ToolProperty{
 		Type:        api.PropertyType{"string"},
-		Description: "What to search for in the knowledge base.",
+		Description: "What to search for in your memory notes.",
 	})
 	return api.ToolFunction{
-		Name:        "knowledge_search",
+		Name:        "memory_search",
 		Description: (KnowledgeSearch{}).Description(),
 		Parameters: api.ToolFunctionParameters{
 			Type:       "object",
