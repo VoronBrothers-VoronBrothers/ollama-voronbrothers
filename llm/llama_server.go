@@ -460,6 +460,11 @@ func startLlamaServer(launch llamaServerLaunchConfig, out io.Writer) (cmd *exec.
 	// OLLAMA_ENGRAM_EMBED_LAZY_MODE_ENABLED (unset/false = off).
 	params = appendEngramLazyModeArgs(params)
 
+	// Full-size SWA cache: workaround for llama.cpp#21831 (KV-cache reuse with
+	// sliding-window attention can re-process / stall after abrupt history
+	// changes). Gated by OLLAMA_SWA_FULL (unset/false = off).
+	params = appendSwaFullArgs(params)
+
 	// KV cache type — keys and values separately ([voron] per-model quantization)
 	if launch.kvK != "" {
 		params = append(params, "--cache-type-k", launch.kvK)
@@ -704,6 +709,19 @@ func LlamaServerFlashAttention(gpus []ml.DeviceInfo) ml.FlashAttentionType {
 func appendEngramLazyModeArgs(params []string) []string {
 	if envconfig.EngramEmbedLazyMode() {
 		return append(params, "--lazy-mode", "on")
+	}
+	return params
+}
+
+// appendSwaFullArgs appends --swa-full when the user asks for a full-size
+// sliding-window-attention cache. Workaround for ggml-org/llama.cpp#21831:
+// on SWA models, reusing a KV cache after abrupt history changes can silently
+// trigger full re-processing and stall the server (low prompt-cache
+// similarity); keeping the full window makes long vision runs stable.
+// Gated by OLLAMA_SWA_FULL (unset/false = off; costs extra RAM).
+func appendSwaFullArgs(params []string) []string {
+	if envconfig.SwaFull() {
+		return append(params, "--swa-full")
 	}
 	return params
 }

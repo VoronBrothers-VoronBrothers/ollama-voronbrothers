@@ -235,6 +235,15 @@ var (
 	// Off unless set to 1/t/true (ParseBool grammar, case-insensitive);
 	// 0/f/false/off disable; invalid values fall back to off.
 	EngramEmbedLazyMode = Bool("OLLAMA_ENGRAM_EMBED_LAZY_MODE_ENABLED")
+	// SwaFull makes llama-server keep the full-size sliding-window-attention
+	// cache instead of a truncated one (--swa-full). Workaround for ggml-org/
+	// llama.cpp#21831: with SWA models, reusing a KV cache after abrupt history
+	// changes can silently re-process / mis-simulate and stall the server;
+	// --swa-full keeps prompt-cache reuse on long vision runs stable.
+	// Costs extra RAM (full window kept). Off unless set to 1/t/true
+	// (ParseBool grammar, case-insensitive); 0/f/false/off disable; invalid
+	// values fall back to off.
+	SwaFull = Bool("OLLAMA_SWA_FULL")
 	// KvCacheDir selects the MLX persistent conversation-cache directory.
 	KvCacheDir = String("OLLAMA_KV_CACHE_DIR")
 	// KvCacheSize overrides its automatic disk capacity in bytes; zero disables it.

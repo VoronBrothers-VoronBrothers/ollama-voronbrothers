@@ -2218,6 +2218,54 @@ func TestAppendEngramLazyModeArgs(t *testing.T) {
 	})
 }
 
+func TestAppendSwaFullArgs(t *testing.T) {
+	const swaEnv = "OLLAMA_SWA_FULL"
+
+	// HOME is redirected so the machine-wide ~/.ollama/env cannot shadow
+	// the values under test (same trick as TestAppendEngramLazyModeArgs).
+	t.Setenv("HOME", t.TempDir())
+
+	tests := []struct {
+		name string
+		env  string
+		set  bool
+		want []string
+	}{
+		{name: "unset disables", want: []string{"base"}},
+		{name: "empty disables", set: true, env: "", want: []string{"base"}},
+		{name: "zero disables", set: true, env: "0", want: []string{"base"}},
+		{name: "false disables", set: true, env: "false", want: []string{"base"}},
+		{name: "off disables", set: true, env: "off", want: []string{"base"}},
+		{name: "invalid value disables (never silently enables)", set: true, env: "random", want: []string{"base"}},
+		{name: "one enables", set: true, env: "1", want: []string{"base", "--swa-full"}},
+		{name: "true enables", set: true, env: "true", want: []string{"base", "--swa-full"}},
+		{name: "TRUE enables (case-insensitive)", set: true, env: "TRUE", want: []string{"base", "--swa-full"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			os.Unsetenv(swaEnv)
+			if tt.set {
+				t.Setenv(swaEnv, tt.env)
+			}
+
+			got := appendSwaFullArgs([]string{"base"})
+			if !slices.Equal(got, tt.want) {
+				t.Fatalf("appendSwaFullArgs = %v, want %v", got, tt.want)
+			}
+		})
+	}
+
+	t.Run("appends after existing params", func(t *testing.T) {
+		t.Setenv(swaEnv, "1")
+		got := appendSwaFullArgs([]string{"base", "--load-mode", "dio"})
+		want := []string{"base", "--load-mode", "dio", "--swa-full"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("appendSwaFullArgs = %v, want %v", got, want)
+		}
+	})
+}
+
 func TestAppendMainGPUArgs(t *testing.T) {
 	tests := []struct {
 		name string
