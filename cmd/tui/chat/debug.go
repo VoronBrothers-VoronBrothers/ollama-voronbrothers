@@ -492,8 +492,7 @@ func (m chatModel) promptCompactionBudgetLines() []string {
 	if window <= 0 {
 		return nil
 	}
-	threshold := coreagent.ResolveEffectiveThreshold(window, m.opts.CompactionThreshold)
-	compactAt := int(float64(window) * threshold)
+	compactAt := coreagent.EffectiveCompactAtTokens(window, m.opts.CompactionThreshold)
 
 	toolAt := compactAt
 	if m.opts.Compactor != nil {
@@ -505,7 +504,7 @@ func (m chatModel) promptCompactionBudgetLines() []string {
 	lines := []string{
 		promptDebugFieldLine("ctx window", formatTokenCount(window), 0),
 		promptDebugFieldLine("tool output budget", formatTokenCount(toolAt), 0),
-		promptDebugFieldLine("compact at", formatTokenCount(compactAt)+" ("+fmt.Sprintf("%.2f", threshold)+")", 0),
+		promptDebugFieldLine("compact at", formatTokenCount(compactAt), 0),
 	}
 	if toolAt != compactAt {
 		lines = append(lines, chatMetaStyle.Render("⚠ tool budget and compaction threshold diverge — tool output will be elided early"))

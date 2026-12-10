@@ -2103,8 +2103,7 @@ func (m chatModel) contextStatus() string {
 		prefix = "~"
 	}
 
-	threshold := coreagent.ResolveEffectiveThreshold(window, m.opts.CompactionThreshold)
-	compactAt := int(float64(window)*threshold + 0.999999)
+	compactAt := coreagent.EffectiveCompactAtTokens(window, m.opts.CompactionThreshold)
 	if compactAt <= 0 || compactAt > window {
 		compactAt = window
 	}

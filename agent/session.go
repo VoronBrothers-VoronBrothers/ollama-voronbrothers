@@ -1231,20 +1231,14 @@ func (s *Session) availableTools() api.Tools {
 
 func (s *Session) compactionThresholdTokens(opts RunOptions) int {
 	contextWindow := s.contextWindowTokens(opts)
-	if contextWindow <= 0 {
-		return 0
-	}
-
-	// Use the SAME tier the auto-compaction trigger uses. The base Threshold()
-	// fraction is lower than the effective tier for large context windows, so
-	// using it alone would cut tool output to nothing long before compaction
-	// actually fires — the model goes blind while the run is still healthy.
-	if fraction := s.Compactor.ThresholdForContext(contextWindow); fraction > 0 {
-		return int(float64(contextWindow) * fraction)
+	if s.Compactor != nil {
+		if fraction := s.Compactor.ThresholdForContext(contextWindow); fraction > 0 {
+			return int(float64(contextWindow) * fraction)
+		}
 	}
 	// Compactors that do not resolve tiers themselves (test fakes, custom
 	// implementations) fall back to the default tier for this window.
-	return int(float64(contextWindow) * ResolveEffectiveThreshold(contextWindow, 0))
+	return effectiveCompactionThresholdTokens(contextWindow, ResolveEffectiveThreshold(contextWindow, 0))
 }
 
 func (s *Session) contextWindowTokens(opts RunOptions) int {

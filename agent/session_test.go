@@ -14,17 +14,18 @@ import (
 	"github.com/ollama/ollama/envconfig"
 )
 
-// TestMain isolates the agent package from the real ~/.ollama/env: envconfig
-// caches env files with HIGHER priority than process env, so a real user file
-// (e.g. OLLAMA_AGENT_COMPACT_NEW_CONTEXT_HINT=1) would leak into tests and
-// break env-toggle assertions. HOME is pointed at an empty temp dir and the
-// cache reset before and after the run.
+// TestMain isolates the agent package from the real env files: HOME points at
+// an empty temp dir AND system env-file dirs are replaced with an EMPTY one, so
+// neither ~/.ollama/env nor /etc/ollama/env leak into assertions that use
+// t.Setenv (machine-level lines like OLLAMA_AGENT_VIEW_IMAGE_MAX_DIM used to
+// silently override test values and break compaction/view_image math).
 func TestMain(m *testing.M) {
 	tmp, err := os.MkdirTemp("", "agent-test")
 	if err != nil {
 		panic(err)
 	}
 	os.Setenv("HOME", tmp)
+	envconfig.SetEnvFileDirsForTest(filepath.Join(tmp, "etc-empty")) // no system file
 	resetEnvConfigCacheForTest()
 	code := m.Run()
 	resetEnvConfigCacheForTest()

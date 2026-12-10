@@ -343,6 +343,17 @@ var (
 	// re-encode stalls). The value is a conservative default; per-model tuning
 	// belongs here. 0 disables image accounting (escape hatch).
 	EstImageTokens = Uint("OLLAMA_AGENT_EST_IMAGE_TOKENS", 512)
+	// CompactAtTokens is an absolute prompt-size ceiling (tokens) for
+	// auto-compaction. When > 0 it CLAMPS the compaction threshold: compaction
+	// fires once the estimate OR the real PromptEvalCount reaches
+	// min(tier*contextWindow, ceiling). The window-derived fraction can sit far
+	// above what a multimodal prompt eval can afford — with images in history
+	// long vision runs compacting BEFORE prefill turns into a multi-minute
+	// stall. Tool-output budgets shrink in lockstep (same clamp), so the model
+	// never goes blind on tool output while compaction is still pending.
+	// Default 0 = disabled: pure window-based behavior, same as upstream — opt
+	// in explicitly via ~/.ollama/env for image-heavy runs.
+	CompactAtTokens = Uint("OLLAMA_AGENT_COMPACT_AT_TOKENS", 0)
 	// StallTimeoutSec bounds how long a single streaming /api/chat request may
 	// stay silent before the client cancels it and retries (incident
 	// 2026-12-10: a 9-minute server-side prompt eval ended in HTTP 500 and
@@ -438,6 +449,14 @@ var envFileDirs = []string{filepath.Join("/etc", "ollama")}
 func setEnvFileDirsForTest(dirs ...string) {
 	envFileDirs = dirs
 	resetCacheForTest()
+}
+
+// SetEnvFileDirsForTest overrides the system env-file directories (tests in
+// OTHER packages: agent, cmd, …). The real /etc/ollama/env must never leak into
+// tests — a machine-level value like OLLAMA_AGENT_VIEW_IMAGE_MAX_DIM would
+// silently override t.Setenv and break downscale/threshold assertions.
+func SetEnvFileDirsForTest(dirs ...string) {
+	setEnvFileDirsForTest(dirs...)
 }
 
 // parseEnvFile parses a single KEY=VALUE config file. Lines: blank and

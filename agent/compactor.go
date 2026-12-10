@@ -186,8 +186,8 @@ func (c *SimpleCompactor) MaybeCompact(ctx context.Context, req CompactionReques
 }
 
 func (c *SimpleCompactor) shouldCompact(req CompactionRequest) bool {
-	contextWindow := c.contextWindowTokens(req.Options)
-	threshold := int(float64(contextWindow) * c.effectiveThreshold(contextWindow))
+	opts := c.contextWindowTokens(req.Options)
+	threshold := effectiveCompactionThresholdTokens(opts, c.effectiveThreshold(opts))
 	if threshold <= 0 {
 		return false
 	}
@@ -217,12 +217,18 @@ func (c *SimpleCompactor) effectiveThreshold(contextWindow int) float64 {
 }
 
 // ThresholdForContext returns the effective threshold for the given context
-// window. Satisfies the Compactor interface.
+// window, applying the OLLAMA_AGENT_COMPACT_AT_TOKENS ceiling. Satisfies the
+// Compactor interface.
 func (c *SimpleCompactor) ThresholdForContext(contextWindow int) float64 {
-	if c == nil {
+	if c == nil || contextWindow <= 0 {
 		return 0
 	}
-	return c.effectiveThreshold(contextWindow)
+	ceiling := compactAtTokenCeiling()
+	frac := c.effectiveThreshold(contextWindow)
+	if ceiling > 0 && ceiling < int(float64(contextWindow)*frac) {
+		return float64(ceiling) / float64(contextWindow)
+	}
+	return frac
 }
 
 // Threshold returns the base compaction threshold fraction. Note: the actual
@@ -247,9 +253,9 @@ func (c *SimpleCompactor) ShouldCompact(req CompactionRequest) (string, bool) {
 		return "force", true
 	}
 	if c.shouldCompact(req) {
-		contextWindow := c.contextWindowTokens(req.Options)
-		threshold := int(float64(contextWindow) * c.effectiveThreshold(contextWindow))
-		if req.Latest.PromptEvalCount > 0 && req.Latest.PromptEvalCount >= threshold {
+		opts := c.contextWindowTokens(req.Options)
+		threshold := effectiveCompactionThresholdTokens(opts, c.effectiveThreshold(opts))
+		if req.Latest.PromptEvalCount >= threshold && threshold > 0 {
 			return "prompt_eval", true
 		}
 		return "estimate", true
@@ -584,6 +590,47 @@ func estimatedImageTokens() int {
 // defaultEstImageTokens mirrors envconfig.EstImageTokens' default; kept as a
 // const so the package compiles even if the registry value is removed.
 const defaultEstImageTokens = 512
+
+// compactAtTokenCeiling returns the absolute prompt-size ceiling for the
+// auto-compaction trigger (env OLLAMA_AGENT_COMPACT_AT_TOKENS, 0 disables).
+// The window-derived fraction can sit far above what a multimodal prompt eval
+// can actually afford: with images in history every cache miss re-encodes
+// everything and stalls llama.cpp for minutes before dying with HTTP 500
+// (incident 2026-12-10). Capping the trigger at an absolute token count keeps
+// long vision runs compacting BEFORE prefill turns into a multi-minute stall.
+func compactAtTokenCeiling() int {
+	if n := uint(envconfig.CompactAtTokens()); n <= math.MaxInt32 {
+		return int(n)
+	}
+	return 0
+}
+
+// effectiveCompactionThresholdTokens resolves the token threshold at which
+// auto-compaction fires: the adaptive tier fraction of the context window,
+// clamped by the OLLAMA_AGENT_COMPACT_AT_TOKENS ceiling when it is lower.
+// configured mirrors CompactorOptions.Threshold (explicit override); 0 uses tiers.
+// Tool-output budgets and TUI indicators must agree with this number —
+// otherwise output gets elided early or compaction never fires in time.
+func effectiveCompactionThresholdTokens(contextWindow int, configured float64) int {
+	return EffectiveCompactAtTokens(contextWindow, configured)
+}
+
+// EffectiveCompactAtTokens is the exported single source of truth for where
+// auto-compaction fires: min(tier fraction * contextWindow,
+// OLLAMA_AGENT_COMPACT_AT_TOKENS ceiling). configured mirrors CompactorOptions.
+// Threshold (explicit user override); 0 resolves via ResolveEffectiveThreshold
+// tiers. TUI indicators and tool-output budgets must use this so they never
+// diverge from the trigger (incident 2026-12-10 divergence warning).
+func EffectiveCompactAtTokens(contextWindow int, configured float64) int {
+	if contextWindow <= 0 {
+		return 0
+	}
+	threshold := int(float64(contextWindow) * ResolveEffectiveThreshold(contextWindow, configured))
+	if ceiling := compactAtTokenCeiling(); ceiling > 0 && ceiling < threshold {
+		return ceiling
+	}
+	return threshold
+}
 
 // countImagesInMessages counts image attachments across messages.
 func countImagesInMessages(messages []api.Message) int {

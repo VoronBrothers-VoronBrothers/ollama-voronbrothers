@@ -852,3 +852,68 @@ func TestSimpleCompactorCarriesPreviousToolSummaryAndPlacesNewSummaryBeforeKeptS
 		t.Fatalf("kept suffix = %#v", result.Messages)
 	}
 }
+
+// OLLAMA_AGENT_COMPACT_AT_TOKENS clamps the auto-compaction threshold to an
+// absolute token ceiling: with images in history a window-derived fraction can
+// sit far above what a multimodal prompt eval can afford, so long vision runs
+// stall for minutes on re-encode before dying (incident 2026-12-10). The
+// ceiling must win only when it is LOWER than the tier math, and an explicit
+// compactor threshold override must keep working alongside it.
+func TestCompactAtTokensCeiling(t *testing.T) {
+	resetEnvConfigCacheForTest()
+	defer resetEnvConfigCacheForTest()
+
+	// Baseline (env unset → default 0): pure window-based tier math.
+	if got := compactAtTokenCeiling(); got != 0 {
+		t.Fatalf("default ceiling = %d, want 0", got)
+	}
+	// 210k context × maxCtx tier 0.95 = 199500. A 150k ceiling must clamp it.
+	if got := EffectiveCompactAtTokens(210000, 0); got != 199500 {
+		t.Fatalf("no-ceiling threshold = %d, want 199500", got)
+	}
+
+	t.Setenv("OLLAMA_AGENT_COMPACT_AT_TOKENS", "150000")
+	resetEnvConfigCacheForTest()
+	defer resetEnvConfigCacheForTest()
+
+	if got := compactAtTokenCeiling(); got != 150000 {
+		t.Fatalf("ceiling = %d, want 150000", got)
+	}
+	if got := EffectiveCompactAtTokens(210000, 0); got != 150000 {
+		t.Fatalf("clamped threshold = %d, want 150000", got)
+	}
+	// A ceiling ABOVE the tier math must not raise the trigger.
+	if got := EffectiveCompactAtTokens(16000, 0); got != 13600 {
+		t.Fatalf("small-window threshold = %d, want unchanged 13600", got)
+	}
+
+	// An explicit configured threshold still wins over the tiers; the ceiling
+	// clamps that too (it is an absolute safety cap).
+	if got := EffectiveCompactAtTokens(210000, 0.5); got != 105000 {
+		t.Fatalf("configured-threshold below ceiling = %d, want 105000", got)
+	}
+	t.Setenv("OLLAMA_AGENT_COMPACT_AT_TOKENS", "80000")
+	resetEnvConfigCacheForTest()
+	defer resetEnvConfigCacheForTest()
+	if got := EffectiveCompactAtTokens(210000, 0.5); got != 80000 {
+		t.Fatalf("configured-threshold clamped = %d, want 80000", got)
+	}
+
+	// SimpleCompactor.shouldCompact must honor the ceiling via its own window:
+	// PromptEvalCount above a clamped threshold fires "prompt_eval" compaction.
+	client := &fakeClient{responses: [][]api.ChatResponse{{{Message: api.Message{Role: "assistant", Content: "summary"}}}}}
+	compactor := &SimpleCompactor{Client: client, Options: CompactionOptions{ContextWindowTokens: 210000}}
+	trigger, should := compactor.ShouldCompact(CompactionRequest{
+		Messages: []api.Message{{Role: "user", Content: "work"}},
+		Latest:   api.ChatResponse{Metrics: api.Metrics{PromptEvalCount: 90000}},
+	})
+	if !should || trigger != "prompt_eval" {
+		t.Fatalf("ShouldCompact = (%q, %v), want (\"prompt_eval\", true)", trigger, should)
+	}
+
+	// And the session-level budget must agree with the clamped trigger.
+	session := &Session{Compactor: compactor}
+	if got := session.compactionThresholdTokens(RunOptions{Options: map[string]any{"num_ctx": 210000}}); got != 80000 {
+		t.Fatalf("session threshold = %d, want clamped 80000", got)
+	}
+}
