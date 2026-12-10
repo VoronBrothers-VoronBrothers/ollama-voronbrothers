@@ -51,7 +51,7 @@ var hibernateIDPattern = regexp.MustCompile(`^[0-9]{8}-[0-9]{6}-[0-9]{6}$`)
 func (t *Hibernate) Name() string { return "hibernate" }
 
 func (t *Hibernate) Description() string {
-	return "Release your own VRAM/RAM and hibernate: your wake note is saved to a snapshot, this session quits (like ctrl+d pressed twice) freeing memory, and a detached watcher relaunches you after the delay with the parsed note as its first message. Use when another process needs the GPU/RAM. wake_note must contain everything future-you needs: task state, plan, file paths. wake_after_minutes: positive = wait that long, 0 = wake as soon as possible, negative = no auto-wake (the user relaunches manually)."
+	return "Release your own VRAM/RAM and hibernate: your wake note is saved to a snapshot, this session quits (like ctrl+d pressed twice) freeing memory, and a detached watcher relaunches you after the delay with the parsed note as its first message. Use when another process needs the GPU/RAM. wake_note must contain everything future-you needs: task state, plan, file paths. wake_after_minutes: positive = wait that long, 0 = wake as soon as possible, negative = no auto-wake (the user relaunches manually). The relaunched session re-reads ~/.ollama/env by default (reload_env=true) so env edits made while you sleep apply; the ollama daemon is NOT restarted."
 }
 
 func (t *Hibernate) Schema() api.ToolFunction {
@@ -68,6 +68,10 @@ func (t *Hibernate) Schema() api.ToolFunction {
 		Type:        api.PropertyType{"boolean"},
 		Description: "If true (default), the relaunched session runs in a visible tmux session named hibernate-<timestamp> so the user can attach and watch it. Set false for a silent background launch.",
 	})
+	props.Set("reload_env", api.ToolProperty{
+		Type:        api.PropertyType{"boolean"},
+		Description: "Default true: before relaunching, the watcher re-reads ~/.ollama/env and /etc/ollama/env so global variables edited while you slept are active in the new session (the ollama daemon is NOT restarted — other agents share it). Set false to keep exactly the environment this process had.",
+	})
 	return api.ToolFunction{
 		Name:        t.Name(),
 		Description: t.Description(),
@@ -82,12 +86,17 @@ func (t *Hibernate) Schema() api.ToolFunction {
 // hibernateSnapshot is the on-disk sleep note: one JSON object per file in
 // ~/.ollama/hibernate/. The watcher reads it back; the TUI consumes it.
 type hibernateSnapshot struct {
-	ID      string    `json:"id"`
-	Model   string    `json:"model"`
-	Message string    `json:"message"`
-	HeldAt  time.Time `json:"held_at"`
-	WakeAt  time.Time `json:"wake_at"`
-	Tmux    bool      `json:"tmux"`
+	ID        string    `json:"id"`
+	Model     string    `json:"model"`
+	Message   string    `json:"message"`
+	HeldAt    time.Time `json:"held_at"`
+	WakeAt    time.Time `json:"wake_at"`
+	Tmux      bool      `json:"tmux"`
+	// ReloadEnv (default true) makes the watcher export ~/.ollama/env +
+	// /etc/ollama/env into the environment of the relaunched TUI, so global
+	// variables edited while the model slept are picked up without a daemon
+	// restart. Old snapshots (field absent) unmarshal to false → opt-out.
+	ReloadEnv bool `json:"reload_env"`
 }
 
 func (h *hibernateSnapshot) fileName() string { return h.ID + ".json" }
@@ -130,6 +139,17 @@ func (t *Hibernate) Execute(ctx context.Context, toolCtx agent.ToolContext, args
 	if v, ok := args["wake_in_tmux"].(bool); ok {
 		tmux = v
 	}
+	// reload_env (default ON): the relaunched TUI process re-reads ~/.ollama/env,
+	// /etc/ollama/env and process env AT STARTUP. Nothing is injected here: a
+	// fresh process only sees environment variables that existed when it was
+	// spawned, so any mid-sleep edit of ~/.ollama/env must be exported into the
+	// launch environment by the watcher (see renderHibernateWatcherScript) or
+	// envconfig.Reload would still read the OLD values. The ollama daemon is
+	// deliberately NOT restarted: other agents/models share it.
+	reloadEnv := true
+	if v, ok := args["reload_env"].(bool); ok {
+		reloadEnv = v
+	}
 
 	model := strings.TrimSpace(toolCtx.Model)
 	if model == "" {
@@ -139,11 +159,12 @@ func (t *Hibernate) Execute(ctx context.Context, toolCtx agent.ToolContext, args
 	now := time.Now()
 	id := now.Format("20060102-150405-000000")
 	snap := hibernateSnapshot{
-		ID:      id,
-		Model:   model,
-		Message: message,
-		HeldAt:  now,
-		Tmux:    tmux,
+		ID:        id,
+		Model:     model,
+		Message:   message,
+		HeldAt:    now,
+		Tmux:      tmux,
+		ReloadEnv: reloadEnv,
 	}
 	if wakeMin >= 0 {
 		snap.WakeAt = now.Add(time.Duration(math.Round(wakeMin * float64(time.Minute))))
@@ -411,6 +432,32 @@ func renderHibernateWatcherScript(snap hibernateSnapshot) (string, error) {
 	b.WriteString("done\n")
 	// Cancel check: the user deleted the snapshot → skip the launch.
 	b.WriteString("if [ ! -f \"$SNAP\" ]; then rm -f \"$SCRIPT\"; exit 0; fi\n")
+	// reload_env (default): export ~/.ollama/env + /etc/ollama/env into the
+	// launch environment so the relaunched TUI picks up global variables edited
+	// while the model slept. The ollama daemon is NEVER restarted here: other
+	// agents/models share it, and a restart would kill them. Only this new
+	// process gets fresh env. Priority mirrors envconfig:
+	// ~/.ollama/env > /etc/ollama/env (process env already inherited).
+	if snap.ReloadEnv {
+		home, _ := os.UserHomeDir()
+		userEnvPath := filepath.Join(home, ".ollama", "env")
+		sysEnvPath := "/etc/ollama/env"
+		b.WriteString("load_env_file() {\n")
+		b.WriteString("  f=\"$1\"\n")
+		b.WriteString("  [ -f \"$f\" ] || return 0\n")
+		b.WriteString("  while IFS= read -r line || [ -n \"$line\" ]; do\n")
+		b.WriteString("    case \"$line\" in ''|\\#*) continue ;; esac\n")
+		b.WriteString("    key=\"${line%%=*}\"; val=\"${line#*=}\"\n")
+		b.WriteString("    [ -n \"$key\" ] || continue\n")
+		b.WriteString("    export \"$key=$val\" 2>/dev/null || true\n")
+		b.WriteString("  done < \"$f\"\n")
+		b.WriteString("}\n")
+		fmt.Fprintf(&b, "load_env_file %s\n", quote(sysEnvPath))
+		if userEnvPath != sysEnvPath {
+			fmt.Fprintf(&b, "load_env_file %s\n", quote(userEnvPath))
+		}
+		b.WriteString("echo \"[$(date '+%Y-%m-%d %H:%M:%S')] watcher: exported env from ~/.ollama/env + /etc/ollama/env (reload_env)\" >> \"$LOG\" 2>/dev/null || true\n")
+	}
 	// Real wake time, canonical format.
 	b.WriteString("WAKE=$(date '+%Y-%m-%d %H:%M:%S')\n")
 	b.WriteString("PROMPT=\"$FALLBACK_PROMPT\"\n")
@@ -547,35 +594,38 @@ func sweepStaleHibernateSnapshots(dir string, now time.Time) {
 // used by callers (TUI) that need to rebuild the wake prompt from a snapshot
 // file without touching the internal struct.
 type HibernateSnapshotView struct {
-	ID      string
-	Model   string
-	Message string
-	HeldAt  time.Time
-	WakeAt  time.Time
-	Tmux    bool
+	ID        string
+	Model     string
+	Message   string
+	HeldAt    time.Time
+	WakeAt    time.Time
+	Tmux      bool
+	ReloadEnv bool
 }
 
 // SnapshotFromView converts the exported view back to the internal snapshot.
 func SnapshotFromView(v HibernateSnapshotView) hibernateSnapshot {
 	return hibernateSnapshot{
-		ID:      v.ID,
-		Model:   v.Model,
-		Message: v.Message,
-		HeldAt:  v.HeldAt,
-		WakeAt:  v.WakeAt,
-		Tmux:    v.Tmux,
+		ID:        v.ID,
+		Model:     v.Model,
+		Message:   v.Message,
+		HeldAt:    v.HeldAt,
+		WakeAt:    v.WakeAt,
+		Tmux:      v.Tmux,
+		ReloadEnv: v.ReloadEnv,
 	}
 }
 
 // ViewFromSnapshot converts the internal snapshot to the exported view.
 func ViewFromSnapshot(s hibernateSnapshot) HibernateSnapshotView {
 	return HibernateSnapshotView{
-		ID:      s.ID,
-		Model:   s.Model,
-		Message: s.Message,
-		HeldAt:  s.HeldAt,
-		WakeAt:  s.WakeAt,
-		Tmux:    s.Tmux,
+		ID:        s.ID,
+		Model:     s.Model,
+		Message:   s.Message,
+		HeldAt:    s.HeldAt,
+		WakeAt:    s.WakeAt,
+		Tmux:      s.Tmux,
+		ReloadEnv: s.ReloadEnv,
 	}
 }
 
