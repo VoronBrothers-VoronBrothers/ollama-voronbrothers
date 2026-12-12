@@ -248,12 +248,17 @@ var (
 	// KvCacheDir selects the MLX persistent conversation-cache directory.
 	KvCacheDir = String("OLLAMA_KV_CACHE_DIR")
 	// KvCacheSize overrides its automatic disk capacity in bytes; zero disables it.
+	// (Upstream renamed this to OLLAMA_KV_CACHE_DISK_SIZE; we keep our name.)
 	KvCacheSize = String("OLLAMA_KV_CACHE_SIZE")
+	// KvCacheDiskSize sets bytes or a percentage of total disk capacity; zero disables persistence.
+	KvCacheDiskSize = String("OLLAMA_KV_CACHE_DISK_SIZE")
+	// KvCacheDiskTTL bounds how long an unused disk checkpoint is retained.
+	KvCacheDiskTTL = String("OLLAMA_KV_CACHE_DISK_TTL")
 	// KvCachePolicy selects balanced, lean or warm idle-memory retention.
 	KvCachePolicy = String("OLLAMA_KV_CACHE_POLICY")
 	// NoHistory disables readline history.
 	NoHistory = Bool("OLLAMA_NOHISTORY")
-	// NoPrune disables pruning of model blobs and KV caches on startup.
+	// NoPrune disables automatic model-blob and KV-cache cleanup.
 	NoPrune = Bool("OLLAMA_NOPRUNE")
 	// SchedSpread allows scheduling models across all GPUs.
 	SchedSpread = Bool("OLLAMA_SCHED_SPREAD")
