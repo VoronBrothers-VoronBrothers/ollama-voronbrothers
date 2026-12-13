@@ -775,7 +775,9 @@ func (c *SkillCatalog) SystemContext() string {
 		}
 		lines = append(lines, fmt.Sprintf("- %s: %s", skill.Name, description))
 	}
-	lines = append(lines, "</available_skills>", "Load a matching skill with the skill tool before following its instructions. Skills only provide instructions; use ordinary tools for filesystem or network access, with their normal approval rules.")
+	lines = append(lines, "</available_skills>")
+	// [2026-12-13] убрана директива «Load a matching skill...» по просьбе пользователя —
+	// она форсировала загрузку скилла перед каждым шагом; каталог <available_skills> остаётся.
 	return strings.Join(lines, "\n")
 }
 

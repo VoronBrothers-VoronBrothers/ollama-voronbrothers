@@ -39,9 +39,17 @@ const (
 	// IndexFileName is the SQLite FTS5 database file name.
 	IndexFileName = ".index.db"
 
-	// MaxChunks is the max number of chunks returned per search query.
-	// Keeping this low prevents context flooding and "dry answers".
-	MaxChunks = 3
+	// DefaultMaxChunks is the number of fragments memory_search returns when
+	// the model does not pass max_results. Keeping it modest prevents context
+	// flooding and "dry answers"; the tool schema exposes an optional
+	// max_results parameter (clamped server-side) so the model can ask for
+	// more depth on broad queries (2026-12-13: hardcoded MaxChunks=3 lost
+	// relevant fragments — see memory note hibernate-self-restart).
+	DefaultMaxChunks = 6
+
+	// MaxSearchLimit is the hard ceiling on max_results accepted from a model,
+	// regardless of what it requests. Prevents context blow-up via tool args.
+	MaxSearchLimit = 20
 
 	// ChunkSizeWords is approximate words per chunk during document splitting.
 	// 250 keeps chunks small enough that a single heading section (e.g. a

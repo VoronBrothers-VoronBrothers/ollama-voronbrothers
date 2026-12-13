@@ -37,6 +37,13 @@ func (KnowledgeSearch) Schema() api.ToolFunction {
 		Type:        api.PropertyType{"string"},
 		Description: "What to search for in your memory notes.",
 	})
+	props.Set("max_results", api.ToolProperty{
+		Type: api.PropertyType{"integer"},
+		Description: fmt.Sprintf(
+			"How many fragments to return (1-%d). Default %d. Raise it for broad queries "+
+				"when 3-6 hits look truncated; keep the default for narrow ones.",
+			knowledge.MaxSearchLimit, knowledge.DefaultMaxChunks),
+	})
 	return api.ToolFunction{
 		Name:        "memory_search",
 		Description: (KnowledgeSearch{}).Description(),
@@ -59,7 +66,7 @@ func (KnowledgeSearch) Execute(_ context.Context, _ agent.ToolContext, args map[
 		return agent.ToolResult{Content: fmt.Sprintf("Error: cannot open knowledge base: %v", err)}, nil
 	}
 
-	res, note, err := searchKnowledge(dir, query)
+	res, note, err := searchKnowledge(dir, query, resolveMaxResults(args))
 	if err != nil {
 		return agent.ToolResult{Content: fmt.Sprintf("Error: knowledge search failed: %v", err)}, nil
 	}
@@ -69,6 +76,30 @@ func (KnowledgeSearch) Execute(_ context.Context, _ agent.ToolContext, args map[
 	}
 	content += res
 	return agent.ToolResult{Content: content}, nil
+}
+
+// resolveMaxResults parses the optional max_results argument, clamps it to
+// [1, knowledge.MaxSearchLimit] and falls back to DefaultMaxChunks when the
+// model passed nothing or garbage.
+func resolveMaxResults(args map[string]any) int {
+	switch v := args["max_results"].(type) {
+	case float64:
+		n := int(v)
+		if n < 1 {
+			n = knowledge.DefaultMaxChunks
+		}
+		if n > knowledge.MaxSearchLimit {
+			n = knowledge.MaxSearchLimit
+		}
+		return n
+	case int:
+		if v < 1 || v > knowledge.MaxSearchLimit {
+			return knowledge.DefaultMaxChunks
+		}
+		return v
+	default:
+		return knowledge.DefaultMaxChunks
+	}
 }
 
 // searchKnowledge runs a BM25 lookup over the knowledge base, transparently
@@ -88,7 +119,7 @@ func knowledgeAutoIndexEnabled() bool {
 	return true
 }
 
-func searchKnowledge(dir string, query string) (content string, note string, err error) {
+func searchKnowledge(dir string, query string, maxResults int) (content string, note string, err error) {
 	if knowledgeAutoIndexEnabled() {
 		st, err := knowledge.IndexStatus(dir)
 		if err != nil {
@@ -109,7 +140,10 @@ func searchKnowledge(dir string, query string) (content string, note string, err
 		}
 	}
 
-	results, err := knowledge.Search(dir, query, knowledge.MaxChunks)
+	// Overfetch for the adjacent-duplicate dedup below: collapsed hits must
+	// not silently shrink the final list under maxResults.
+	overfetch := maxResults * 3
+	results, err := knowledge.Search(dir, query, overfetch)
 	if err != nil {
 		return "", note, fmt.Errorf("search: %w", err)
 	}
@@ -118,11 +152,15 @@ func searchKnowledge(dir string, query string) (content string, note string, err
 	}
 
 	var b strings.Builder
-	// Deduplicate adjacent chunks from the same file: keep only the best hit.
+	// Deduplicate adjacent chunks from the same file: keep only the best hit,
+	// then trim to maxResults so an explicit request is honoured exactly.
 	kept, hidden := 0, 0
 	fileCache := map[string][]byte{}
 	for i := range results {
 		r := &results[i]
+		if kept >= maxResults {
+			break
+		}
 		if kept > 0 && r.Path == results[i-1].Path && r.Offset-results[i-1].Offset < 4000 {
 			hidden++
 			continue
@@ -143,9 +181,9 @@ func searchKnowledge(dir string, query string) (content string, note string, err
 		fmt.Fprintf(&b, "--- Source: %s%s (lines %d-%d)%s ---\n%s", abs, heading, startL, endL, dateStr, r.Content)
 		kept++
 	}
-	head := fmt.Sprintf("Found %d relevant fragment(s):\n\n", kept)
+	head := fmt.Sprintf("Found %d relevant fragment(s) (max_results=%d):\n\n", kept, maxResults)
 	if hidden > 0 {
-		head = fmt.Sprintf("Found %d relevant fragment(s) (%d adjacent duplicate(s) omitted):\n\n", kept, hidden)
+		head = fmt.Sprintf("Found %d relevant fragment(s), max_results=%d (%d adjacent duplicate(s) omitted; raise max_results for more depth):\n\n", kept, maxResults, hidden)
 	}
 	return head + b.String(), note, nil
 }

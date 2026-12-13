@@ -10,6 +10,7 @@ import (
 
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/ollama/ollama/agent"
+	knowledge "github.com/ollama/ollama/internal/knowledge"
 )
 
 // withHome points HOME at a temp dir so knowledge.Dir() lands there.
@@ -102,6 +103,36 @@ func TestKnowledgeSearchEmptyQuery(t *testing.T) {
 	out := runKnowledgeSearch(t, "   ")
 	if !strings.Contains(out, "empty") || !strings.Contains(strings.ToLower(out), "error") {
 		t.Fatalf("want empty-query error, got: %s", out)
+	}
+}
+
+func TestResolveMaxResultsClampAndDefault(t *testing.T) {
+	cases := []struct { name string; args map[string]any; want int }{
+		{"missing uses default 6", map[string]any{}, knowledge.DefaultMaxChunks},
+		{"nil uses default", nil, knowledge.DefaultMaxChunks},
+		{"garbage uses default", map[string]any{"max_results": "ten"}, knowledge.DefaultMaxChunks},
+		{"zero clamps to default", map[string]any{"max_results": float64(0)}, knowledge.DefaultMaxChunks},
+		{"negative clamps to default", map[string]any{"max_results": -5.0}, knowledge.DefaultMaxChunks},
+		{"explicit passes through", map[string]any{"max_results": 12.0}, 12},
+		{"int variant passes", map[string]any{"max_results": 4}, 4},
+		{"above ceiling clamps to limit", map[string]any{"max_results": 999.0}, knowledge.MaxSearchLimit},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := resolveMaxResults(c.args); got != c.want {
+				t.Fatalf("resolveMaxResults(%v) = %d, want %d", c.args, got, c.want)
+			}
+		})
+	}
+}
+
+func TestKnowledgeSearchDefaultHeaderShowsSix(t *testing.T) {
+	requireFTS5Tools(t)
+	dir := withHome(t)
+	writeKBFile(t, filepath.Join(dir, "notes.md"), "# notes\n\nOllama runs local models through a simple HTTP API.\n")
+	out := runKnowledgeSearch(t, "local model runner http api")
+	if !strings.Contains(out, "max_results=6") {
+		t.Fatalf("default search should report max_results=%d, got:\n%s", knowledge.DefaultMaxChunks, out)
 	}
 }
 

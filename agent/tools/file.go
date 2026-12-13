@@ -116,12 +116,9 @@ func (e *Edit) Name() string {
 }
 
 func (e *Edit) Description() string {
-	return "Edit a file by text replacement. Call shape: {\"path\": \"f.go\", \"edits\": [{\"old_text\": \"exact text that already exists\", \"new_text\": \"replacement\"}]}. " +
-		"Every edit is matched against the ORIGINAL file, so each old_text must be unique and edits must not overlap. " +
-		"To ADD text without removing anything, set \"insert_after\" or \"insert_before\" to true (or \"mode\": \"insert_after\") inside the edit: old_text is then the anchor line and new_text is inserted as whole line(s) next to it. " +
-		"All failing edits are reported together; the file stays unchanged unless on_error=\"apply\". " +
-		"An entry without old_text is an error, and an ambiguous old_text is reported with line numbers and surrounding context. " +
-		"Use dry_run=true to validate without writing."
+	return "Replace exact text in a file: {\"path\": ..., \"edits\": [{\"old_text\": \"current exact text\", \"new_text\": \"replacement\"}]}. " +
+		"To insert new lines next to an anchor without replacing it, add \"insert_after\": true (or \"insert_before\"). " +
+		"Ambiguous or missing matches are reported with line numbers; the file is unchanged if any edit fails."
 }
 
 func (e *Edit) Schema() api.ToolFunction {
@@ -136,11 +133,11 @@ func (e *Edit) Schema() api.ToolFunction {
 	})
 	editProps.Set("insert_after", api.ToolProperty{
 		Type:        api.PropertyType{"boolean"},
-		Description: "Insert new_text as line(s) after the old_text anchor instead of replacing it.",
+		Description: "Insert after the anchor instead of replacing it.",
 	})
 	editProps.Set("insert_before", api.ToolProperty{
 		Type:        api.PropertyType{"boolean"},
-		Description: "Insert new_text as line(s) before the old_text anchor instead of replacing it.",
+		Description: "Insert before the anchor instead of replacing it.",
 	})
 
 	props := api.NewToolPropertiesMap()
@@ -155,12 +152,12 @@ func (e *Edit) Schema() api.ToolFunction {
 			Properties: editProps,
 			Required:   []string{"old_text", "new_text"},
 		},
-		Description: "Edits matched against the original file. Each old_text must be unique; keep it minimal. If no exact match exists, indentation and trailing whitespace are ignored, and a unique match is still applied. Add insert_after/insert_before to append text next to the anchor instead of replacing it.",
+		Description: "Exact-match text replacements, each unique in the file. Whitespace-only differences are tolerated.",
 	})
 	props.Set("on_error", api.ToolProperty{
 		Type:        api.PropertyType{"string"},
 		Enum:        []any{"abort", "apply"},
-		Description: "abort (default): any failing edit leaves the file untouched. apply: write the edits that matched and report the failures in the result.",
+		Description: "abort (default) | apply (partial write).",
 	})
 	props.Set("replace_all", api.ToolProperty{
 		Type:        api.PropertyType{"boolean"},
@@ -168,7 +165,7 @@ func (e *Edit) Schema() api.ToolFunction {
 	})
 	props.Set("dry_run", api.ToolProperty{
 		Type:        api.PropertyType{"boolean"},
-		Description: "Validate the edits and show where they would apply without modifying the file.",
+		Description: "Validate without writing.",
 	})
 	return api.ToolFunction{
 		Name:        e.Name(),
