@@ -5,7 +5,7 @@
 </p>
 
 Форк Ollama с кастомными функциями для tmux-оркестрации. База — upstream `v0.34.0 ` где произошло разделение философии оллама.
-Текущая версия форка: `0.40.22-voron-<дата>` (upstream-база `v0.40.22`, merge upstream `main` от 2026-12-12 (tip `1d3e7b7cc`: Qwen4/inkling2 batched DFlash2 serving, mlx disk-cache expiry, incomplete-stream reporting в api/app, bench: concurrent chat benchmarking, docs Teams/Audio)).
+Текущая версия форка: `0.40.22-voron-<дата>` (upstream-база `v0.40.22`, merge upstream `main` от 2026-12-14 (tip `6c4c2f529`: gemma4 Nemotron Bolt, mlxrunner Qwen MoE routed-expert Metal kernels); предыдущий merge 2026-12-12 — `1d3e7b7cc`: Qwen4/inkling2 batched DFlash2 serving, mlx disk-cache expiry, incomplete-stream reporting в api/app, bench: concurrent chat benchmarking, docs Teams/Audio).
 Мы подхватываем новые фичи из новых версий оллама, держим руку на пульсе.
 Наша цель - многочасовая эффективная работа клиентов с полным доступом к системе, чтобы агент чувствовал себя в системе как у себя дома (все риски на пользователе или ограничивайте доступ через shift + tab).
 
