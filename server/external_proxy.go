@@ -135,6 +135,7 @@ type openaiSSEChunk struct {
 			Role             string         `json:"role"`
 			Content          string         `json:"content"`
 			ReasoningContent string         `json:"reasoning_content,omitempty"` // [voron] deepseek/qwen thinking
+			Reasoning        string         `json:"reasoning,omitempty"`         // [voron] proxyapi/OpenRouter style reasoning
 			ToolCalls        []openaiInCall `json:"tool_calls"`                  // [voron] tool calling
 		} `json:"delta"`
 		FinishReason *string `json:"finish_reason"`
@@ -233,8 +234,12 @@ func handleExternalChat(c *gin.Context, extRef *externalModelRef, body []byte) {
 		// Extract content delta (+ reasoning, if the provider sends it)
 		var content, thinking string
 		for _, choice := range chunk.Choices {
+			// [voron] провайдеры отдают рассуждения по-разному: deepseek/qwen —
+			// reasoning_content, proxyapi/OpenRouter — reasoning. Берём что есть.
 			if choice.Delta.ReasoningContent != "" {
 				thinking += choice.Delta.ReasoningContent
+			} else if choice.Delta.Reasoning != "" {
+				thinking += choice.Delta.Reasoning
 			}
 			if choice.Delta.Content != "" {
 				content = choice.Delta.Content
