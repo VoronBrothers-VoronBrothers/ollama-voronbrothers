@@ -130,7 +130,7 @@ func TestQwenParserStreaming(t *testing.T) {
 					input: "abc\n<tool_call>def</tool_call>",
 					wantEvents: []qwenEvent{
 						qwenEventContent{content: "abc"},
-						qwenEventRawToolCall{raw: "def"},
+						qwenEventRawToolCall{raw: "def", spaceBefore: "\n"},
 					},
 				},
 			},
@@ -156,7 +156,7 @@ func TestQwenParserStreaming(t *testing.T) {
 				{
 					input: "<tool_call>abc</tool_call>\ndef",
 					wantEvents: []qwenEvent{
-						qwenEventRawToolCall{raw: "abc"},
+						qwenEventRawToolCall{raw: "abc", spaceAfter: "\n"},
 						qwenEventContent{content: "def"},
 					},
 				},
@@ -168,7 +168,7 @@ func TestQwenParserStreaming(t *testing.T) {
 				{
 					input: "\n<tool_call>abc</tool_call>",
 					wantEvents: []qwenEvent{
-						qwenEventRawToolCall{raw: "abc"},
+						qwenEventRawToolCall{raw: "abc", spaceBefore: "\n"},
 					},
 				},
 			},
@@ -310,7 +310,7 @@ func TestQwenParserStreaming(t *testing.T) {
 				{
 					input: "</tool_call>def",
 					wantEvents: []qwenEvent{
-						qwenEventRawToolCall{raw: "abc"},
+						qwenEventRawToolCall{raw: "abc", spaceBefore: "\u3000"},
 						qwenEventContent{content: "def"},
 					},
 				},

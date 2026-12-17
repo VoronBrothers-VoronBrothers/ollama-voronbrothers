@@ -37,7 +37,7 @@ func TestChatMalformedToolCallSoftFails(t *testing.T) {
 	}
 
 	s := newServerWithMockRunner(t, &mock)
-	createParserModel(t, s, "parse-wedge", "qwen3.5")
+	createParserModel(t, s, "parse-wedge", "qwen3")
 
 	stream := false
 	done := make(chan struct{})
@@ -84,7 +84,7 @@ func TestGenerateMalformedToolCallSoftFails(t *testing.T) {
 	}
 
 	s := newServerWithMockRunner(t, &mock)
-	createParserModel(t, s, "parse-wedge-gen", "qwen3.5")
+	createParserModel(t, s, "parse-wedge-gen", "qwen3")
 
 	stream := false
 	done := make(chan struct{})

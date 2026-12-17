@@ -33,6 +33,8 @@ type Qwen3CoderParser struct {
 	acc       strings.Builder
 	tools     []api.Tool
 	callIndex int
+	// callSpace is the whitespace trimmed before the call being collected.
+	callSpace string
 }
 
 func (p *Qwen3CoderParser) HasToolSupport() bool {
@@ -84,11 +86,19 @@ func (p *Qwen3CoderParser) Add(s string, done bool) (content string, thinking st
 		case qwenEventRawToolCall:
 			toolCall, err := parseToolCall(event, p.tools)
 			if err != nil {
-				// Soft fail: the model emitted a malformed tool call. Emit its raw
-				// text as content so the agent survives and can see what it
-				// produced, instead of crashing on an unparseable call.
+				// A request without tools asked for text, so a call we can't
+				// parse (such as a fine-tune's JSON call) goes back exactly as
+				// the model wrote it (upstream #20597).
+				if len(p.tools) == 0 {
+					slog.Debug("qwen tool call not parsed, returning it as content", "error", err)
+					sb.WriteString(event.spaceBefore + toolOpenTag + event.raw + toolCloseTag + event.spaceAfter)
+					continue
+				}
+				// With tools, keep the fork's soft fail: emit the raw text as
+				// content so the agent survives and can see what it produced,
+				// instead of crashing on an unparseable call.
 				slog.Warn("qwen tool call parsing failed; emitting raw text as content (soft fail)", "error", err)
-				sb.WriteString(toolOpenTag + event.raw + toolCloseTag)
+				sb.WriteString(event.spaceBefore + toolOpenTag + event.raw + toolCloseTag + event.spaceAfter)
 				continue
 			}
 			toolCall.Function.Index = p.callIndex
@@ -137,6 +147,8 @@ type qwenEvent interface {
 
 type qwenEventRawToolCall struct {
 	raw string
+	// the whitespace trimmed around the call's tags
+	spaceBefore, spaceAfter string
 }
 
 type qwenEventContent struct {
@@ -161,6 +173,7 @@ func eat(p *Qwen3CoderParser) ([]qwenEvent, bool) {
 			split := strings.SplitN(p.acc.String(), toolOpenTag, 2)
 			before := split[0]
 			before = strings.TrimRightFunc(before, unicode.IsSpace)
+			p.callSpace = split[0][len(before):]
 			if len(before) > 0 {
 				events = append(events, qwenEventContent{content: before})
 			}
@@ -209,7 +222,11 @@ func eat(p *Qwen3CoderParser) ([]qwenEvent, bool) {
 			after := strings.TrimLeftFunc(split[1], unicode.IsSpace)
 			p.acc.Reset()
 			p.acc.WriteString(after)
-			events = append(events, qwenEventRawToolCall{raw: before})
+			events = append(events, qwenEventRawToolCall{
+				raw:         before,
+				spaceBefore: p.callSpace,
+				spaceAfter:  split[1][:len(split[1])-len(after)],
+			})
 			p.state = qwenParserState_LookingForToolStart
 			return events, true
 		} else {
