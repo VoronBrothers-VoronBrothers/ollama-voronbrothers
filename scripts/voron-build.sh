@@ -10,6 +10,7 @@
 #
 # Переменные окружения:
 #   VORON_BUILD_DIRTY=skip   не спрашивать подтверждение при грязном дереве (CI/тесты)
+#   VORON_BUILD_NOTEST=skip  прогонять ли go test ./model/parsers/ перед установкой (skip = пропустить)
 #   BIN=/путь                каталог установки бинарников (по умолчанию /usr/local/bin)
 set -euo pipefail
 
@@ -147,6 +148,13 @@ go build -tags sqlite_fts5 -ldflags "-X github.com/ollama/ollama/version.Version
     -o /tmp/lama-patched ./lama/ || die "сборка lama"
 go build -ldflags "-X github.com/ollama/ollama/version.Version=$V" \
     -o /tmp/bee-patched ./bee/ || die "сборка bee"
+
+# --- Тесты перед установкой (ранбук §2.5: soft-fail парсеров — частая точка
+# конфликтов при merge с upstream). VORON_BUILD_NOTEST=skip — пропустить.
+if [ "${VORON_BUILD_NOTEST:-}" != "skip" ]; then
+    echo "🧪 go test ./model/parsers/ …"
+    go test ./model/parsers/ || die "тесты model/parsers упали — не ставим бинарники (ранбук §2.5: soft-fail always; пропуск: VORON_BUILD_NOTEST=skip)"
+fi
 
 # install_one <name> — явный цикл установки одного бинарника:
 #   1) бэкап текущего (версия из файла, иначе из имени .bak, иначе дата в имени);
