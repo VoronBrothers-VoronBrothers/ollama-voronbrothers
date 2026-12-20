@@ -223,6 +223,17 @@ func renderPrompt(m *Model, msgs []api.Message, tools []api.Tool, think *api.Thi
 // hasExplicitChatTemplate returns true when the model's Go template was
 // explicitly authored to handle .Messages (chat mode), meaning it should
 // take priority over an auto-assigned architecture renderer.
+// joinPromptSegments concatenates the text of rendered prompt segments.
+// (Restored from upstream server/prompt.go; our fork's prompt.go diverged
+// and lost this helper during the merge.)
+func joinPromptSegments(segments []llm.PromptSegment) string {
+	var sb strings.Builder
+	for _, s := range segments {
+		sb.WriteString(s.Text)
+	}
+	return sb.String()
+}
+
 func hasExplicitChatTemplate(m *Model) bool {
 	if m == nil || !m.HasGoTemplate || m.Template == nil {
 		return false

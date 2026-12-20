@@ -196,7 +196,10 @@ func (r *Qwen35Renderer) validateMessages(messages []api.Message) error {
 		}
 	}
 	if !foundUserQuery {
-		return fmt.Errorf("all user messages are tool_responses: session guard should have prevented this; check compaction logic")
+		// Fork policy (b8114c5c7): proceed with a warning instead of aborting,
+		// so sessions where every user turn is a tool_response (e.g. after
+		// compaction) keep working. Upstream's hard error must not return.
+		slog.Warn("all user messages are tool_responses, proceeding anyway")
 	}
 
 	return nil

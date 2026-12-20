@@ -407,9 +407,10 @@ func TestQwen38RendererRejectsInvalidTranscripts(t *testing.T) {
 	}{
 		{name: "empty", wantErr: "no messages provided"},
 		{
-			name:     "no user query",
+			name: "no user query",
+			// Fork policy (b8114c5c7): soft warn and proceed, no error.
 			messages: []api.Message{{Role: "system", Content: "Hello"}},
-			wantErr:  "no user query found in messages",
+			wantErr:  "",
 		},
 		{
 			name: "system image",
@@ -423,10 +424,16 @@ func TestQwen38RendererRejectsInvalidTranscripts(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := newQwen38Renderer().Render(tt.messages, nil, nil)
-			if err == nil || err.Error() != tt.wantErr {
-				t.Fatalf("Render() error = %v, want %q", err, tt.wantErr)
+		_, err := newQwen38Renderer().Render(tt.messages, nil, nil)
+		if tt.wantErr == "" {
+			if err != nil {
+				t.Fatalf("Render() error = %v, want nil (soft-fail policy)", err)
 			}
+			return
+		}
+		if err == nil || err.Error() != tt.wantErr {
+			t.Fatalf("Render() error = %v, want %q", err, tt.wantErr)
+		}
 		})
 	}
 }
