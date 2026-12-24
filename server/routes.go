@@ -548,8 +548,11 @@ func (s *Server) GenerateHandler(c *gin.Context) {
 		}
 	} else {
 		if req.Think != nil && req.Think.Bool() {
-			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("%q does not support thinking", req.Model)})
-			return
+			// Thinking is best-effort for native clients: a retained
+			// /think-forever or --think level must never fail the
+			// request on a model that cannot think. Drop it and run.
+			slog.Debug("model does not support thinking, relaxing thinking to nil", "model", req.Model)
+			req.Think = nil
 		}
 	}
 
@@ -3382,14 +3385,11 @@ func (s *Server) ChatHandler(c *gin.Context) {
 		}
 	} else {
 		if req.Think != nil && req.Think.Bool() {
-			// Clients may retain thinking settings when switching models.
-			if _, ok := c.Get("relax_thinking"); ok {
-				slog.Debug("model does not support thinking, relaxing thinking to nil", "model", req.Model)
-				req.Think = nil
-			} else {
-				c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("%q does not support thinking", req.Model)})
-				return
-			}
+			// Clients may retain thinking settings when switching models,
+			// and native /api/chat must never fail on it: relax to nil
+			// and continue without thinking.
+			slog.Debug("model does not support thinking, relaxing thinking to nil", "model", req.Model)
+			req.Think = nil
 		}
 	}
 

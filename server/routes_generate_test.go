@@ -1144,7 +1144,7 @@ func TestGenerateChat(t *testing.T) {
 		}
 	})
 
-	t.Run("missing thinking capability", func(t *testing.T) {
+	t.Run("think on model without thinking capability relaxes", func(t *testing.T) {
 		think := true
 		w := createRequest(t, s.ChatHandler, api.ChatRequest{
 			Model: "test",
@@ -1154,12 +1154,8 @@ func TestGenerateChat(t *testing.T) {
 			Think: &api.ThinkValue{Value: think},
 		})
 
-		if w.Code != http.StatusBadRequest {
-			t.Errorf("expected status 400, got %d", w.Code)
-		}
-
-		if diff := cmp.Diff(w.Body.String(), `{"error":"\"test\" does not support thinking"}`); diff != "" {
-			t.Errorf("mismatch (-got +want):\n%s", diff)
+		if w.Code != http.StatusOK {
+			t.Errorf("expected status 200 (thinking relaxed, not 400), got %d: %s", w.Code, w.Body.String())
 		}
 	})
 

@@ -31,7 +31,7 @@ func TestResponsesNonthinkingEffort(t *testing.T) {
 		response     string
 	}{
 		{"inherited effort", `"reasoning":{"effort":"high"}`, http.StatusOK, "answer"},
-		{"explicit think on", `"think":true,"reasoning":{"effort":"none"}`, http.StatusBadRequest, "does not support thinking"},
+		{"explicit think on", `"think":true,"reasoning":{"effort":"none"}`, http.StatusOK, "answer"},
 		{"explicit think off", `"think":false,"reasoning":{"effort":"high"}`, http.StatusOK, "answer"},
 		{"invalid effort", `"reasoning":{"effort":"future"}`, http.StatusBadRequest, "invalid reasoning value"},
 	} {

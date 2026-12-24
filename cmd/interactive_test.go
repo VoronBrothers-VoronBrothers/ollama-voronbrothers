@@ -237,28 +237,33 @@ func TestSetInteractiveThinking(t *testing.T) {
 }
 
 func TestSetInteractiveThinkingUnsupportedModel(t *testing.T) {
+	// A model without thinking must never block the session: enabling
+	// thinking is reported and dropped, disabling keeps think=false.
 	for _, tt := range []struct {
 		command string
 		raw     string
+		want    any
 	}{
-		{"think", ""},
-		{"think", "true"},
-		{"think", "false"},
-		{"think", "high"},
-		{"nothink", ""},
+		{"think", "", nil},
+		{"think", "true", nil},
+		{"think", "high", nil},
+		{"think", "false", false},
+		{"nothink", "", false},
 	} {
 		t.Run(tt.command+"/"+tt.raw, func(t *testing.T) {
 			opts := runOptions{Model: "molmo3", NoThinking: true}
-			err := setInteractiveThinking(&opts, tt.command, tt.raw)
-			assert.ErrorContains(t, err, `"molmo3" does not support thinking`)
-			assert.Nil(t, opts.Think)
+			assert.NoError(t, setInteractiveThinking(&opts, tt.command, tt.raw))
+			if tt.want == nil {
+				assert.Nil(t, opts.Think)
+			} else {
+				assert.Equal(t, tt.want, opts.Think.Value)
+			}
 		})
 	}
 
 	opts := runOptions{Model: "molmo3", NoThinking: true, Think: &api.ThinkValue{Value: "high"}}
-	err := setInteractiveThinking(&opts, "think", "low")
-	assert.ErrorContains(t, err, `"molmo3" does not support thinking`)
-	assert.Equal(t, "high", opts.Think.Value)
+	assert.NoError(t, setInteractiveThinking(&opts, "think", "low"))
+	assert.Nil(t, opts.Think)
 }
 
 func TestResetThinkingForLoadedModel(t *testing.T) {

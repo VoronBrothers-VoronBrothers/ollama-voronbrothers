@@ -276,9 +276,6 @@ func TestThinkingNonthinkingFallback(t *testing.T) {
 						w = createRequest(t, s.GenerateHandler, api.GenerateRequest{Model: config.name, Prompt: "hello", Think: think, Stream: &stream})
 					}
 					want := http.StatusOK
-					if value == true {
-						want = http.StatusBadRequest
-					}
 					if w.Code != want {
 						t.Fatalf("status=%d, want %d: %s", w.Code, want, w.Body.String())
 					}

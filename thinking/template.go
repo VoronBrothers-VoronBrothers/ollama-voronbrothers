@@ -15,6 +15,14 @@ func TemplateSupportsThinking(chatTemplate string) bool {
 		return true
 	}
 
+	// Reasoning-effort templates (e.g. Glimmer 1.5) declare an effort map
+	// instead of think tags; the effort is rendered from a separate
+	// reasoning field, so they support thinking too.
+	if strings.Contains(chatTemplate, "reasoning_effort_map") ||
+		(strings.Contains(chatTemplate, "reasoning_effort") && strings.Contains(chatTemplate, "reasoning_content")) {
+		return true
+	}
+
 	return (strings.Contains(chatTemplate, "content.split('</think>')") ||
 		strings.Contains(chatTemplate, `content.split("</think>")`)) &&
 		!strings.Contains(chatTemplate, "reasoning_content") &&

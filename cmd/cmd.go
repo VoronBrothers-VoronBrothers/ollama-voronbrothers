@@ -3231,19 +3231,15 @@ func NewCLI() *cobra.Command {
 	return rootCmd
 }
 
-// If the user has explicitly set thinking options, either through the CLI or
-// through the `/set think` or `set nothink` interactive options, then we
-// respect them. Otherwise, we check model capabilities to see if the model
-// supports thinking. If the model does support thinking, we enable it.
-// Otherwise, we unset the thinking option (which is different than setting it
-// to false).
+// Thinking is model-dependent and must never make `chat` unusable: a
+// persisted /think-forever level or an explicit --think is only applied
+// when the model advertises CapabilityThinking. Otherwise the request
+// proceeds without thinking (unset, not false) instead of failing with
+// "does not support thinking". An explicit --think=false is preserved:
+// it is the one value every model accepts.
 //
 // If capabilities are not provided, we fetch them from the server.
 func inferThinkingOption(caps *[]model.Capability, runOpts *runOptions, explicitlySetByUser bool) (*api.ThinkValue, error) {
-	if explicitlySetByUser {
-		return runOpts.Think, nil
-	}
-
 	if caps == nil {
 		client, err := api.ClientFromEnvironment()
 		if err != nil {
@@ -3258,18 +3254,19 @@ func inferThinkingOption(caps *[]model.Capability, runOpts *runOptions, explicit
 		caps = &ret.Capabilities
 	}
 
-	thinkingSupported := false
-	for _, cap := range *caps {
-		if cap == model.CapabilityThinking {
-			thinkingSupported = true
+	thinkingSupported := slices.Contains(*caps, model.CapabilityThinking)
+	if !thinkingSupported {
+		if explicitlySetByUser && runOpts.Think != nil && runOpts.Think.IsBool() && !runOpts.Think.Bool() {
+			return runOpts.Think, nil
 		}
+		return nil, nil
 	}
 
-	if thinkingSupported {
-		return &api.ThinkValue{Value: true}, nil
+	if explicitlySetByUser {
+		return runOpts.Think, nil
 	}
 
-	return nil, nil
+	return &api.ThinkValue{Value: true}, nil
 }
 
 func renderToolCalls(toolCalls []api.ToolCall, plainText bool) string {

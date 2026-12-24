@@ -66,7 +66,15 @@ func writeSetUsage(w io.Writer, thinking *model.Thinking, noThinking bool) {
 
 func setInteractiveThinking(opts *runOptions, command, raw string) error {
 	if opts.NoThinking {
-		return fmt.Errorf("%q does not support thinking", opts.Model)
+		// A model without thinking must never block the session: clear any
+		// stale think value and report it instead of erroring.
+		if command == "nothink" || raw == "false" {
+			opts.Think = &api.ThinkValue{Value: false}
+			return nil
+		}
+		fmt.Printf("Model %q does not support thinking; continuing without thinking.\n", opts.Model)
+		opts.Think = nil
+		return nil
 	}
 	var value any
 	switch {

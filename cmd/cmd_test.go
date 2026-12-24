@@ -3937,3 +3937,44 @@ func TestRunPipedLocalModelUsesGenerateAPI(t *testing.T) {
 		t.Fatalf("output %q, want %q", out, text)
 	}
 }
+
+func TestInferThinkingOptionNeverBlocksChat(t *testing.T) {
+	thinker := []model.Capability{model.CapabilityCompletion, model.CapabilityThinking}
+	plain := []model.Capability{model.CapabilityCompletion}
+
+	for _, tt := range []struct {
+		name     string
+		caps     []model.Capability
+		explicit bool
+		think    any
+		want     any // nil means Think must be unset
+	}{
+		{"persisted high on thinker", thinker, true, "high", "high"},
+		{"explicit false on thinker", thinker, true, false, false},
+		{"no flag on thinker defaults on", thinker, false, nil, true},
+		{"persisted high on non-thinker drops", plain, true, "high", nil},
+		{"explicit true on non-thinker drops", plain, true, true, nil},
+		{"explicit false on non-thinker keeps", plain, true, false, false},
+		{"no flag on non-thinker stays unset", plain, false, nil, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			opts := runOptions{Model: "m"}
+			if tt.think != nil {
+				opts.Think = &api.ThinkValue{Value: tt.think}
+			}
+			got, err := inferThinkingOption(&tt.caps, &opts, tt.explicit)
+			if err != nil {
+				t.Fatalf("inferThinkingOption: %v", err)
+			}
+			if tt.want == nil {
+				if got != nil {
+					t.Fatalf("got %#v, want nil (unset)", got)
+				}
+				return
+			}
+			if got == nil || got.Value != tt.want {
+				t.Fatalf("got %#v, want %#v", got, tt.want)
+			}
+		})
+	}
+}

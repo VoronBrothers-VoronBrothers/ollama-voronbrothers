@@ -16,6 +16,9 @@ func TestTemplateSupportsThinking(t *testing.T) {
 		{name: "double quoted split", tmpl: `content.split("</think>")`, want: true},
 		{name: "separate reasoning field", tmpl: "content.split('</think>') reasoning_content", want: false},
 		{name: "special token reasoning", tmpl: "content.split('</think>') <SPECIAL_12>", want: false},
+		{name: "reasoning effort map", tmpl: `{%- set reasoning_effort_map = {'low': 8, 'medium': 32, 'high': 256, 'xhigh': 512} -%}`, want: true},
+		{name: "reasoning effort and content", tmpl: "reasoning_effort reasoning_content", want: true},
+		{name: "reasoning effort alone", tmpl: "reasoning_effort", want: false},
 		{name: "plain template", tmpl: "{{ content }}", want: false},
 	}
 
