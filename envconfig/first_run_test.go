@@ -67,3 +67,70 @@ func TestEnsureUserOllamaDir_WritesNoBakedInDefault(t *testing.T) {
 	}
 	assertNoBakedInDefault(t, string(data))
 }
+
+func TestFirstLaunch_WritesMaskedProvidersDirsAndPrompts(t *testing.T) {
+	home := t.TempDir()
+	setTestHome(t, home)
+
+	// Pre-existing real key must be replaced.
+	if err := os.MkdirAll(filepath.Join(home, ".ollama"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".ollama", "providers.json"), []byte(`{"providers":[{"api_key":"sk-REALKEY"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	base, err := FirstLaunch()
+	if err != nil {
+		t.Fatalf("FirstLaunch: %v", err)
+	}
+	if base != filepath.Join(home, ".ollama") {
+		t.Fatalf("unexpected base %q", base)
+	}
+
+	data, err := os.ReadFile(filepath.Join(base, "providers.json"))
+	if err != nil {
+		t.Fatalf("providers.json: %v", err)
+	}
+	s := string(data)
+	if strings.Contains(s, "sk-REALKEY") || strings.Contains(s, "YOUR_API_KEY_HERE") {
+		t.Fatalf("providers.json must not keep real/placeholder text\n%s", s)
+	}
+	if !strings.Contains(s, `"api_key": "sv-`) {
+		t.Fatalf("providers.json must use sv- placeholder key\n%s", s)
+	}
+	if !strings.Contains(s, "deepseek/deepseek-v4.1-flash-1214") || !strings.Contains(s, "perplexity/sonar") {
+		t.Fatalf("providers.json missing 1214/sonar\n%s", s)
+	}
+	if strings.Contains(s, "1017") || strings.Contains(s, "qwen") {
+		t.Fatalf("providers.json must keep only 1214 + sonar\n%s", s)
+	}
+
+	for _, p := range []string{
+		"env",
+		"external_system_prompt.md",
+		"external_prompts/proxyapi/deepseek_deepseek-v4.1-flash-1214.md",
+		"external_prompts/proxyapi/perplexity_sonar.md",
+		"agent/rc.sh",
+		"subagent/rc.sh",
+	} {
+		if _, err := os.Stat(filepath.Join(base, p)); err != nil {
+			t.Fatalf("expected %s: %v", p, err)
+		}
+	}
+	for _, d := range []string{"knowledge", "chats", "agent", "subagent", "hibernate"} {
+		if st, err := os.Stat(filepath.Join(base, d)); err != nil || !st.IsDir() {
+			t.Fatalf("expected dir %s: %v", d, err)
+		}
+	}
+	if !strings.Contains(strings.Join(FirstLaunchTargets(), "\n"), "sv-****") {
+		t.Fatal("FirstLaunchTargets must mask the key")
+	}
+	// Templates must use generic "user", never the personal username.
+	if strings.Contains(deepseekPromptTemplate, "/home/voron/") || strings.Contains(agentRC, "/home/voron/") {
+		t.Fatal("templates must not contain personal paths")
+	}
+	if !strings.Contains(deepseekPromptTemplate, "/home/user/.ollama/knowledge/plans/") {
+		t.Fatal("deepseek template should use /home/user paths")
+	}
+}

@@ -330,7 +330,7 @@ func TestMenuServiceScreenRendersEnglishAndSelectsFirstItem(t *testing.T) {
 	}
 
 	view := menu.View()
-	for _, want := range []string{"Service", "Recreate env vars (~/.ollama/env)", "▸"} {
+	for _, want := range []string{"Service", "First launch", "Recreate env vars (~/.ollama/env)", "Effective env vars", "▸"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("service screen missing %q\n%s", want, view)
 		}
@@ -361,7 +361,7 @@ func TestMenuServiceEffectiveEnvVarsScreen(t *testing.T) {
 		t.Fatalf("service screen missing Effective env vars item\n%s", view)
 	}
 
-	menu.serviceCursor = 1
+	menu.serviceCursor = 2
 	updated, _ := menu.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	menu = updated.(model)
 	if !menu.showEnvVars || len(menu.envLines) == 0 {
@@ -419,7 +419,7 @@ func TestMenuServiceConfirmWritesReferenceEnvFile(t *testing.T) {
 
 	menu := newModel(nil)
 	menu.showService = true
-	menu.serviceCursor = 0
+	menu.serviceCursor = 1
 
 	updated, _ := menu.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	menu = updated.(model)
@@ -445,10 +445,10 @@ func TestMenuServiceConfirmWritesReferenceEnvFile(t *testing.T) {
 func TestMenuServiceSubscreenNavigatesBack(t *testing.T) {
 	menu := newModel(nil)
 	menu.showService = true
-	menu.serviceCursor = 0
+	menu.serviceCursor = 1
 
-	// Two entries: the cursor moves and clamps at the last item.
-	want := []int{1, 1, 0}
+	// Three entries: the cursor moves and clamps at the last item.
+	want := []int{2, 2, 1}
 	for i, key := range []tea.KeyMsg{
 		{Type: tea.KeyDown},
 		{Type: tea.KeyDown},
@@ -516,6 +516,7 @@ func TestMenuServiceShowsWriteResult(t *testing.T) {
 
 	menu := newModel(nil)
 	menu.showService = true
+	menu.serviceCursor = 1
 
 	updated, _ := menu.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	menu = updated.(model)
@@ -543,6 +544,7 @@ func TestMenuServiceReportsWriteError(t *testing.T) {
 
 	menu := newModel(nil)
 	menu.showService = true
+	menu.serviceCursor = 1
 
 	updated, _ := menu.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	menu = updated.(model)
@@ -554,5 +556,88 @@ func TestMenuServiceReportsWriteError(t *testing.T) {
 	}
 	if view := menu.View(); !strings.Contains(view, "Error: ") {
 		t.Fatalf("error must be visible\n%s", view)
+	}
+}
+
+func TestMenuServiceFirstLaunchConfirmListsTargetsAndMasksKey(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	menu := newModel(nil)
+	menu.showService = true
+	menu.serviceCursor = 0
+
+	updated, _ := menu.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	menu = updated.(model)
+	if !menu.showFirstLaunchConfirm {
+		t.Fatal("expected First launch confirmation prompt")
+	}
+	view := menu.View()
+	for _, want := range []string{"First launch", "Are you sure you want to overwrite", "providers.json", "sv-****", "external_system_prompt.md", "deepseek_deepseek-v4.1-flash-1214.md", "perplexity_sonar.md", "hibernate"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("confirmation missing %q\n%s", want, view)
+		}
+	}
+	if strings.Contains(view, "sk-") {
+		t.Fatalf("confirmation must never show a real key\n%s", view)
+	}
+
+	// Cancel writes nothing.
+	updated, _ = menu.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("n")})
+	menu = updated.(model)
+	if menu.showFirstLaunchConfirm {
+		t.Fatal("n must close the First launch prompt")
+	}
+	if _, err := os.Stat(filepath.Join(home, ".ollama", "providers.json")); !os.IsNotExist(err) {
+		t.Fatal("cancel must not write providers.json")
+	}
+}
+
+func TestMenuServiceFirstLaunchWritesMaskedProvidersAndDirs(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	// Pre-existing real key must be replaced by the masked placeholder.
+	if err := os.MkdirAll(filepath.Join(home, ".ollama"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".ollama", "providers.json"), []byte(`{"providers":[{"api_key":"sk-REALKEY"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	menu := newModel(nil)
+	menu.showService = true
+	menu.serviceCursor = 0
+
+	updated, _ := menu.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	menu = updated.(model)
+	updated, _ = menu.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	menu = updated.(model)
+	if !strings.Contains(menu.firstLaunchMsg, "sv-****") {
+		t.Fatalf("expected masked result message, got %q", menu.firstLaunchMsg)
+	}
+
+	data, err := os.ReadFile(filepath.Join(home, ".ollama", "providers.json"))
+	if err != nil {
+		t.Fatalf("providers.json not written: %v", err)
+	}
+	if strings.Contains(string(data), "sk-REALKEY") {
+		t.Fatal("real key must not survive First launch")
+	}
+	if !strings.Contains(string(data), "deepseek/deepseek-v4.1-flash-1214") || !strings.Contains(string(data), "perplexity/sonar") {
+		t.Fatalf("providers.json missing expected models\n%s", string(data))
+	}
+	if strings.Contains(string(data), "deepseek-v4.1-flash-1017") || strings.Contains(string(data), "qwen4-35b") {
+		t.Fatalf("providers.json must keep only 1214 + sonar\n%s", string(data))
+	}
+	for _, dir := range []string{"knowledge", "chats", "agent", "subagent", "hibernate"} {
+		if st, err := os.Stat(filepath.Join(home, ".ollama", dir)); err != nil || !st.IsDir() {
+			t.Fatalf("expected dir %s, err=%v", dir, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(home, ".ollama", "external_prompts", "proxyapi", "perplexity_sonar.md")); err != nil {
+		t.Fatalf("expected per-model prompt: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".ollama", "agent", "rc.sh")); err != nil {
+		t.Fatalf("expected agent/rc.sh: %v", err)
 	}
 }

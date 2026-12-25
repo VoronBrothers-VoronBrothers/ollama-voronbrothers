@@ -80,6 +80,10 @@ type serviceItem struct {
 
 var serviceMenuItems = []serviceItem{
 	{
+		title:       "First launch",
+		description: "Recreate ~/.ollama files and folders (env, providers.json with masked sv-**** key, external prompts, knowledge/chats/agent/subagent/hibernate).",
+	},
+	{
 		title:       "Recreate env vars (~/.ollama/env)",
 		description: "Writes full env reference to ~/.ollama/env (user priority over /etc). All lines commented out.",
 	},
@@ -103,24 +107,26 @@ var launcherMenuIntegrations = []string{"claude", "opencode", "hermes", "opencla
 const launcherMenuLimit = 4
 
 type model struct {
-	state          *launch.LauncherState
-	items          []menuItem
-	cursor         int
-	showOthers     bool
-	width          int
-	quitting       bool
-	selected       bool
-	action         TUIAction
-	showKB         bool
-	kbText         string
-	showService    bool
-	serviceCursor  int
-	showEnvConfirm bool
-	envMsg         string
-	showEnvVars    bool
-	envLines       []string
-	envScroll      int
-	height         int
+	state                  *launch.LauncherState
+	items                  []menuItem
+	cursor                 int
+	showOthers             bool
+	width                  int
+	quitting               bool
+	selected               bool
+	action                 TUIAction
+	showKB                 bool
+	kbText                 string
+	showService            bool
+	serviceCursor          int
+	showEnvConfirm         bool
+	envMsg                 string
+	showFirstLaunchConfirm bool
+	firstLaunchMsg         string
+	showEnvVars            bool
+	envLines               []string
+	envScroll              int
+	height                 int
 }
 
 func newModel(state *launch.LauncherState) model {
@@ -372,6 +378,28 @@ func (m model) updateService(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "esc", "b": // back to main menu
 		m.showService = false
 		m.showEnvConfirm = false
+		m.showFirstLaunchConfirm = false
+		return m, nil
+	}
+
+	// Confirmation sub-state: y/n for First launch
+	if m.showFirstLaunchConfirm {
+		switch msg.String() {
+		case "y", "\r":
+			if m.firstLaunchMsg != "" { // already done: keep the result on screen
+				return m, nil
+			}
+			if _, err := envconfig.FirstLaunch(); err != nil {
+				m.firstLaunchMsg = "Error: " + err.Error()
+			} else {
+				m.firstLaunchMsg = "Done: ~/.ollama recreated. providers.json uses a placeholder key " + envconfig.MaskPlaceholderKey() + " — set your real API key.\nRestart ollama service to apply changes."
+			}
+			return m, nil
+		case "n", "esc":
+			m.showFirstLaunchConfirm = false
+			m.firstLaunchMsg = ""
+			return m, nil
+		}
 		return m, nil
 	}
 
@@ -409,9 +437,11 @@ func (m model) updateService(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "enter", " ":
 		switch m.serviceCursor {
-		case 0: // Recreate env vars
+		case 0: // First launch
+			m.showFirstLaunchConfirm = true
+		case 1: // Recreate env vars
 			m.showEnvConfirm = true
-		case 1: // Effective env vars
+		case 2: // Effective env vars
 			m.showEnvVars = true
 			m.envLines = effectiveEnvVarLines()
 			m.envScroll = 0
@@ -571,8 +601,25 @@ func (m model) renderServiceScreen() string {
 		return b.String()
 	}
 
-	if m.showEnvConfirm {
+	if m.showFirstLaunchConfirm {
 		item := serviceMenuItems[0]
+		b.WriteString(menuSelectedItemStyle.Render("▸ "+item.title) + "\n")
+		b.WriteString(menuDescStyle.Render(item.description) + "\n\n")
+		if m.firstLaunchMsg != "" {
+			b.WriteString(menuItemStyle.Render(m.firstLaunchMsg) + "\n\n")
+		} else {
+			b.WriteString(menuItemStyle.Render("Are you sure you want to overwrite the following?") + "\n")
+			for _, t := range envconfig.FirstLaunchTargets() {
+				b.WriteString(menuItemStyle.Render("  • "+t) + "\n")
+			}
+			b.WriteString(menuDescStyle.Render("Existing settings in these files will be LOST. Your current API key will NOT be reused — providers.json gets a masked placeholder "+envconfig.MaskPlaceholderKey()+".") + "\n\n")
+		}
+		b.WriteString(selectorHelpStyle.Render("y confirm • n cancel"))
+		return b.String()
+	}
+
+	if m.showEnvConfirm {
+		item := serviceMenuItems[1]
 		b.WriteString(menuSelectedItemStyle.Render("▸ "+item.title) + "\n")
 		b.WriteString(menuDescStyle.Render(item.description) + "\n\n")
 		if m.envMsg != "" {

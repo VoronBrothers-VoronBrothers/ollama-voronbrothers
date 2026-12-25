@@ -89,12 +89,12 @@ const providersTemplate = `{
       "base_url": "https://api.proxyapi.ru/v1",
       "api_key": "YOUR_API_KEY_HERE",
       "models": [
-        "deepseek/deepseek-v4.1-flash-1017",
+        "deepseek/deepseek-v4.1-flash-1214",
         "perplexity/sonar"
       ],
       "context_window": 256000,
       "context_windows": {
-        "deepseek/deepseek-v4.1-flash-1017": 1000000,
+        "deepseek/deepseek-v4.1-flash-1214": 1000000,
         "perplexity/sonar": 120000
       }
     }
