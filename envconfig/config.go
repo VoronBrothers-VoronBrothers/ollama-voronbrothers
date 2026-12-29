@@ -393,6 +393,12 @@ var (
 	// ClickSettleMs is how long `click` waits after the xdotool click before
 	// capturing the verification screenshot (default 400ms).
 	ClickSettleMs = Uint("OLLAMA_AGENT_CLICK_SETTLE_MS", 400)
+	// ClickFocusFirst (default 1) focuses the window under the click point
+	// before clicking, so a click on a background window does not miss.
+	ClickFocusFirst = Uint("OLLAMA_AGENT_CLICK_FOCUS_FIRST", 1)
+	// HoverSettleMs is how long `hover` waits after mousemove before
+	// capturing the preview screenshot (default 400ms).
+	HoverSettleMs = Uint("OLLAMA_AGENT_HOVER_SETTLE_MS", 400)
 )
 
 func Uint64(key string, defaultValue uint64) func() uint64 {

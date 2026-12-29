@@ -317,6 +317,19 @@ func agentToolsRegistry(ctx context.Context, client *api.Client, modelName strin
 		registry.Register(&agenttools.Zoom{})
 		registry.Register(&agenttools.Click{})
 	}
+	// Pointer tools (focus_window/windows/hover/type/key/scroll/drag):
+	// vision OR video-capable models only (they see the screen), xdotool
+	// in PATH, gated by OLLAMA_AGENT_TOOL_POINTER. Text-only models get
+	// none — they cannot see the screen, so clicking would be blind.
+	if envconfig.ToolEnabled("OLLAMA_AGENT_TOOL_POINTER") && (agentModelSupportsMultimodal(ctx, client, modelName) || agentModelSupportsVideo(ctx, client, modelName)) && agentXdotoolAvailable() {
+		registry.Register(&agenttools.Windows{})
+		registry.Register(&agenttools.FocusWindow{})
+		registry.Register(&agenttools.Hover{})
+		registry.Register(&agenttools.Type{})
+		registry.Register(&agenttools.Key{})
+		registry.Register(&agenttools.Scroll{})
+		registry.Register(&agenttools.Drag{})
+	}
 	// view_video only for video-capable models (vision projector + ffmpeg),
 	// mirroring view_image's hiding for non-vision models; also gated by
 	// the OLLAMA_AGENT_TOOL_VIEW_VIDEO toggle.

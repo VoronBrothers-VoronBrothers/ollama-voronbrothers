@@ -188,6 +188,9 @@ effect: **TUI → Service (пункт меню 3) → Effective env vars (под
 | OLLAMA_AGENT_ZOOM_MAX_DIM | 1920 (дефолт), 0=без cap | cap longest side of `zoom` crops (свежий native crop, upscale 1–4) |
 | OLLAMA_AGENT_CLICK_VERIFY | 1 (дефолт), 0=выкл | свежий скриншот после `click` для проверки реакции UI; при отсутствии реакции — повторный zoom+click |
 | OLLAMA_AGENT_CLICK_SETTLE_MS | 400 (дефолт) | пауза после xdotool click перед verify-скриншотом |
+| OLLAMA_AGENT_TOOL_POINTER | 1=вкл, 0=выкл (дефолт вкл) | переключатель `focus_window`/`windows`/`hover`/`type`/`key`/`scroll`/`drag` (vision/video-модели + xdotool/wmctrl): фокус окна, hover-превью, ввод, хоткеи, прокрутка, drag; координаты нормализованные, пересчёт только в коде; text-only модели не получают (не видят экран) |
+| OLLAMA_AGENT_CLICK_FOCUS_FIRST | 1 (дефолт), 0=выкл | `click` фокусирует окно под точкой (wmctrl -lG) перед кликом — клик по фону не промахивается |
+| OLLAMA_AGENT_HOVER_SETTLE_MS | 400 (дефолт) | пауза после mousemove перед hover-превью скриншотом |
 | OLLAMA_AGENT_TOOL_VIEW_VIDEO | 1=вкл, 0=выкл (дефолт вкл) | переключатель инструмента `view_video` (Glimmer 1.5 video): реальный mtmd video input llama.cpp (`input_video` base64, ffmpeg/ffprobe декод, `--video-fps`); запись экрана ffmpeg x11grab или файл по пути; регистрируется только для моделей с capability `video` (vision projector + ffmpeg в PATH), как view_image скрыт для не-визионных; только последний ролик в контексте; активная копия в обоих env-файлах |
 | OLLAMA_AGENT_VIDEO_FPS | 5 (дефолт) | fps записи view_video; llama.cpp mtmd ресемплит на сервере к `--video-fps` |
 | OLLAMA_AGENT_VIDEO_DURATION_SEC | 2 (дефолт) | длительность записи экрана view_video в секундах (1.5–2с → 6–10 кадров) |

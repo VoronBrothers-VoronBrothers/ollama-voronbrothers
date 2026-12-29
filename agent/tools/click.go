@@ -113,6 +113,17 @@ func (c *Click) Execute(ctx context.Context, toolCtx agent.ToolContext, args map
 	if err := exec.CommandContext(ctx, "xdotool", "mousemove", fmt.Sprint(px), fmt.Sprint(py)).Run(); err != nil {
 		return agent.ToolResult{}, fmt.Errorf("xdotool mousemove failed: %w", err)
 	}
+	focusNote := ""
+	if int(envconfig.ClickFocusFirst()) != 0 {
+		// Focus the window under the point before clicking, so a click on a
+		// background window (browser tab, Blender panel) does not miss.
+		if id, err := windowAtPoint(ctx, px, py); err == nil {
+			focusNote = fmt.Sprintf(" (focused window under point: %s)", id)
+			_ = focusWindowByID(ctx, id)
+		} else {
+			focusNote = " (focus-first: no window found under point, clicking anyway)"
+		}
+	}
 	if err := exec.CommandContext(ctx, "xdotool", "click", fmt.Sprint(button)).Run(); err != nil {
 		return agent.ToolResult{}, fmt.Errorf("xdotool click failed: %w", err)
 	}
@@ -126,7 +137,7 @@ func (c *Click) Execute(ctx context.Context, toolCtx agent.ToolContext, args map
 		time.Sleep(time.Duration(settle) * time.Millisecond)
 	}
 	result := agent.ToolResult{
-		Content:    fmt.Sprintf("Clicked at screen pixel (%d,%d) (button %d%s, screen %dx%d). %s", px, py, button, doubleStr(double), sw, sh, verifyHint()),
+		Content:    fmt.Sprintf("Clicked at screen pixel (%d,%d) (button %d%s, screen %dx%d)%s. Focused window now: %s. %s", px, py, button, doubleStr(double), sw, sh, focusNote, focusedWindowName(ctx), verifyHint()),
 		WorkingDir: toolCtx.WorkingDir,
 	}
 	if int(envconfig.ClickVerify()) != 0 {
