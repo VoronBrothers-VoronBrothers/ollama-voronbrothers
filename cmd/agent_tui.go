@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -307,6 +308,15 @@ func agentToolsRegistry(ctx context.Context, client *api.Client, modelName strin
 	if agentModelSupportsMultimodal(ctx, client, modelName) {
 		registry.Register(&agenttools.ViewImage{})
 	}
+	// screenshot / zoom / click: vision models only, xdotool in PATH,
+	// gated by OLLAMA_AGENT_TOOL_CLICK. Coordinates are normalized and
+	// converted to screen pixels by the tools, so downscaling never
+	// breaks clicks; click requires approval (ScopedTool, exact coords).
+	if envconfig.ToolEnabled("OLLAMA_AGENT_TOOL_CLICK") && agentModelSupportsMultimodal(ctx, client, modelName) && agentXdotoolAvailable() {
+		registry.Register(&agenttools.Screenshot{})
+		registry.Register(&agenttools.Zoom{})
+		registry.Register(&agenttools.Click{})
+	}
 	// view_video only for video-capable models (vision projector + ffmpeg),
 	// mirroring view_image's hiding for non-vision models; also gated by
 	// the OLLAMA_AGENT_TOOL_VIEW_VIDEO toggle.
@@ -344,6 +354,11 @@ func agentToolsRegistry(ctx context.Context, client *api.Client, modelName strin
 
 	mcpsPool.RegisterTo(registry)
 	return registry
+}
+
+func agentXdotoolAvailable() bool {
+	_, err := exec.LookPath("xdotool")
+	return err == nil
 }
 
 func agentModelSupportsTools(ctx context.Context, client *api.Client, modelName string) (bool, error) {

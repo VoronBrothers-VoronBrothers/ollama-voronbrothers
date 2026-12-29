@@ -379,6 +379,20 @@ var (
 	// VideoDurationSec is the default recording length (seconds) for
 	// view_video screen clips (default 2).
 	VideoDurationSec = Uint("OLLAMA_AGENT_VIDEO_DURATION_SEC", 2)
+	// ScreenshotMaxDim caps the longest side of a `screenshot` attachment
+	// (default 1920, the native screen resolution). 0 = native, never downscale.
+	// Clicks use normalized coordinates, so downscaling the *view* never breaks
+	// the click; the cap only bounds vision tokens. Set 0 for full native.
+	ScreenshotMaxDim = Uint("OLLAMA_AGENT_SCREENSHOT_MAX_DIM", 1920)
+	// ZoomMaxDim caps the longest side of a `zoom` crop (default 1920).
+	// 0 = no cap (native crop, upscaled if requested).
+	ZoomMaxDim = Uint("OLLAMA_AGENT_ZOOM_MAX_DIM", 1920)
+	// ClickVerify (default 1) attaches a fresh screenshot after a `click` so
+	// the model can confirm the UI changed instead of trusting the click blindly.
+	ClickVerify = Uint("OLLAMA_AGENT_CLICK_VERIFY", 1)
+	// ClickSettleMs is how long `click` waits after the xdotool click before
+	// capturing the verification screenshot (default 400ms).
+	ClickSettleMs = Uint("OLLAMA_AGENT_CLICK_SETTLE_MS", 400)
 )
 
 func Uint64(key string, defaultValue uint64) func() uint64 {
