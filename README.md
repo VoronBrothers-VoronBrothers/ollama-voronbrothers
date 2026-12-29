@@ -93,10 +93,12 @@ ollama stop; ollama tui lama 'ты продолжаешь задачу, конт
 
 ### Инструменты агента по умолчанию
 
-`bash`, `bash_long`, `read`, `edit`, `write`, `new_context`, `alarm`, `hibernate`; для мультимодальных моделей — `view_image`.
+`bash`, `bash_long`, `read`, `edit`, `write`, `new_context`, `alarm`, `hibernate`; для мультимодальных моделей — `view_image`, а для моделей с capability `video` — `view_video`.
 Всегда: `knowledge_search` (RAG) и `search_files` (rg по файлам). Опционально: `skill` (если есть каталог скиллов), `web_search` / `web_fetch`, MCP-серверы и `delegate`.
 Отключение через переменные окружения, напр. `OLLAMA_AGENT_DISABLE_SHELL`, `OLLAMA_AGENT_DISABLE_WEBSEARCH`,
 `OLLAMA_AGENT_DISABLE_DELEGATE`, `OLLAMA_AGENT_DISABLE_NEW_CONTEXT`; а инструменты `alarm` и `hibernate` управляются переменными `OLLAMA_AGENT_TOOL_ALARM` и `OLLAMA_AGENT_TOOL_HIBERNATE` (`1`=вкл, `0`=выкл).
+
+**`view_video` — видео-зрение (Glimmer 1.5 video)**: для моделей с capability `video` (vision projector + `ffmpeg` в PATH) инструмент записывает короткий ролик экрана через `ffmpeg x11grab` (X11/KDE Plasma) по умолчанию 2 с @ 5 fps (downscale до 1280 px, libx264/mp4) или принимает путь к существующему файлу (`mp4`/`webm`/`avi`) — и прикрепляет его как реальный `input_video` в llama.cpp mtmd (`--video-fps` на сервере, resampling на стороне сервера). В контексте остаётся только последний ролик (старшие обрезаются при pruning сессии). Вкл/выкл — `OLLAMA_AGENT_TOOL_VIEW_VIDEO` (дефолт вкл; для не-видео моделей инструмент скрыт), fps — `OLLAMA_AGENT_VIDEO_FPS` (5), длительность записи — `OLLAMA_AGENT_VIDEO_DURATION_SEC` (2).
 
 **Image flood guard**: картинки от `view_image` не копятся в истории навсегеда — изображения остаются только у последних N img-сообщений (по умолчанию N=8), старые заменяются текстовым маркером `[image removed from history]` (сами файлы на диске — модель может пересмотреть через `view_image`). Это ограничивает объём vision-данных на каждый ход и не даёт llama.cpp mtmd перекодировать десятки исторических картинок при cache miss (многоминутные зависания, инцидент 2026-12-09). Настройка: `OLLAMA_AGENT_MAX_HISTORY_IMAGES` (число; `0` — полностью отключить очистку; см. TUI → Service → Effective env vars, группа TUI / AGENT).
 
