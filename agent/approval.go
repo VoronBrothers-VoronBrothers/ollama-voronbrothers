@@ -9,6 +9,8 @@ import (
 type ApprovalRequest struct {
 	WorkingDir string
 	Calls      []ApprovalToolCall
+	// DeniedReview explains why Auto escalated to a human.
+	DeniedReview *ReviewDecision
 }
 
 func (r *ApprovalRequest) AddToolCall(id, name, scope string, args map[string]any) {
@@ -38,9 +40,37 @@ type ApprovalPrompter interface {
 	PromptApproval(context.Context, ApprovalRequest) (Approval, error)
 }
 
+// ApprovalMode is the permission mode for subsequent approvals.
+type ApprovalMode int
+
+const (
+	ApprovalModeReview ApprovalMode = iota
+	ApprovalModeAuto
+	ApprovalModeFull
+)
+
+func (mode ApprovalMode) String() string {
+	switch mode {
+	case ApprovalModeAuto:
+		return "auto"
+	case ApprovalModeFull:
+		return "full"
+	default:
+		return "ask"
+	}
+}
+
+func (mode ApprovalMode) effective(hasReviewer bool) ApprovalMode {
+	if mode == ApprovalModeAuto && !hasReviewer {
+		return ApprovalModeReview
+	}
+	return mode
+}
+
 type ApprovalState struct {
 	mu       sync.RWMutex
 	allowAll bool
+	mode     ApprovalMode
 	scopes   map[string]bool
 }
 
@@ -51,7 +81,72 @@ func (s *ApprovalState) Set(allowAll bool, scopes map[string]bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.allowAll = allowAll
+	if allowAll {
+		s.mode = ApprovalModeFull
+	} else {
+		s.mode = ApprovalModeReview
+	}
 	s.scopes = cloneApprovalScopes(scopes)
+}
+
+// ClearScopes forgets remembered actions without changing the permission mode.
+func (s *ApprovalState) ClearScopes() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.scopes = nil
+}
+
+// Cycle changes permissions for subsequent approvals, even during a turn.
+func (s *ApprovalState) Cycle(hasReviewer bool) ApprovalMode {
+	if s == nil {
+		return ApprovalModeReview
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case s.mode == ApprovalModeFull:
+		s.mode = ApprovalModeReview
+	case s.mode == ApprovalModeAuto || !hasReviewer:
+		s.mode = ApprovalModeFull
+	default:
+		s.mode = ApprovalModeAuto
+	}
+	return s.mode
+}
+
+func (s *ApprovalState) SetMode(mode ApprovalMode) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch mode {
+	case ApprovalModeAuto, ApprovalModeFull:
+		s.mode = mode
+		if mode == ApprovalModeFull {
+			s.allowAll = true
+		}
+	default:
+		s.mode = ApprovalModeReview
+	}
+}
+
+func (s *ApprovalState) Mode() ApprovalMode {
+	if s == nil {
+		return ApprovalModeReview
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.mode
+}
+
+// EffectiveMode reports how the next approval will be handled. An Auto
+// preference resumes automatically when a reviewer becomes available.
+func (s *ApprovalState) EffectiveMode(hasReviewer bool) ApprovalMode {
+	return s.Mode().effective(hasReviewer)
 }
 
 // GrantAll grants blanket approval for all future tool calls.
@@ -62,6 +157,7 @@ func (s *ApprovalState) GrantAll() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.allowAll = true
+	s.mode = ApprovalModeFull
 }
 
 // AllGranted reports whether blanket approval has been granted.
@@ -71,7 +167,7 @@ func (s *ApprovalState) AllGranted() bool {
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.allowAll
+	return s.allowAll || s.mode == ApprovalModeFull
 }
 
 func (s *ApprovalState) Allows(scope string) bool {
@@ -80,7 +176,7 @@ func (s *ApprovalState) Allows(scope string) bool {
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.allowAll || s.scopes[scope]
+	return s.allowAll || s.mode == ApprovalModeFull || (scope != "" && s.scopes[scope])
 }
 
 // Apply merges an approval's scopes and allow-all flag into the state. It
@@ -166,6 +262,16 @@ func (s *Session) applyApproval(result *Approval) {
 	if s.ApprovalState.Apply(result) {
 		result.Allow = true
 	}
+}
+
+func (s *Session) effectiveApprovalMode(ctx context.Context) ApprovalMode {
+	if p, ok := s.ApprovalPrompter.(interface {
+		EffectiveMode(ctx context.Context) ApprovalMode
+	}); ok {
+		return p.EffectiveMode(ctx)
+	}
+	return s.ApprovalState.Mode()
+
 }
 
 func (s *Session) authorizeToolCalls(ctx context.Context, req ApprovalRequest) (Approval, error) {

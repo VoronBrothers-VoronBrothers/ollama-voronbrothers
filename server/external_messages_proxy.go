@@ -77,7 +77,7 @@ func forwardExternalMessages(c *gin.Context, extRef *externalModelRef, body []by
 	}
 	defer resp.Body.Close()
 
-	copyProxyResponseHeaders(c.Writer.Header(), resp.Header)
+	copyProxyHeaders(c.Writer.Header(), resp.Header)
 	c.Status(resp.StatusCode)
 
 	flusher, canFlush := c.Writer.(http.Flusher)

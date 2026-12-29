@@ -564,6 +564,7 @@ func compactionMessage(item ResponsesInputItem) (api.Message, string, error) {
 				"tool", value.Name,
 				"call_id", value.CallID,
 				"arguments", value.Arguments)
+
 		}
 		name := qualifyNamespaceToolName(value.Namespace, value.Name)
 		return api.Message{Role: "assistant", ToolCalls: []api.ToolCall{{

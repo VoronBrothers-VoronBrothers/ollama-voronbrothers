@@ -97,9 +97,9 @@ type pingPongTickMsg struct{}
 
 // alarmFiredMsg — сработал отложенный будильник модели: доставить её сообщение
 type chatAlarm struct {
-	id        int
-	message   string
-	firesAt   time.Time // когда будет доставлен (для отображения в статусе)
+	id      int
+	message string
+	firesAt time.Time // когда будет доставлен (для отображения в статусе)
 }
 
 type alarmFiredMsg struct {

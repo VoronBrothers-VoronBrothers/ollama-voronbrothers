@@ -12,6 +12,8 @@ const (
 )
 
 var (
+	gray = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "242", Dark: "248"})
+
 	chatHeaderStyle = lipgloss.NewStyle().
 			Bold(true)
 
@@ -30,8 +32,7 @@ var (
 	chatCursorStyle = lipgloss.NewStyle().
 			Reverse(true)
 
-	chatBlankCursorStyle = lipgloss.NewStyle().
-				Faint(true)
+	chatBlankCursorStyle = lipgloss.NewStyle()
 
 	chatNotificationStyle = chatMetaStyle
 
@@ -42,6 +43,7 @@ var (
 
 	chatToolStyle = lipgloss.NewStyle()
 
+	// Numbered blues are the same everywhere. ANSI blue is purple in Apple Terminal.
 	chatInlineCodeStyle = lipgloss.NewStyle().
 				Bold(true)
 
@@ -92,12 +94,21 @@ var (
 
 	chatCommandNameStyle = lipgloss.NewStyle()
 
+	chatLinkStyle = lipgloss.NewStyle().
+			Underline(true)
+
+	chatImageStyle = lipgloss.NewStyle().
+			Faint(true)
+
+	chatBlockquoteStyle = lipgloss.NewStyle().
+				Faint(true)
+
 	chatPickerTextStyle = lipgloss.NewStyle()
 
-	chatPickerTitleStyle = lipgloss.NewStyle().
+	chatPickerSelectedStyle = lipgloss.NewStyle().
 				Bold(true)
 
-	chatPickerSelectedStyle = lipgloss.NewStyle().
+	chatPickerTitleStyle = lipgloss.NewStyle().
 				Bold(true)
 
 	chatPickerMetaStyle = lipgloss.NewStyle().

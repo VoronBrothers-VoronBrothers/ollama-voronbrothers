@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/ollama/ollama/api"
 )
@@ -10,22 +11,22 @@ import (
 type EventType string
 
 const (
-	EventMessageDelta       EventType = "message_delta"
+	EventMessageDelta EventType = "message_delta"
 	// EventModelRequestStarted marks the beginning of a server round-trip
 	// (before any token can stream back). During long multimodal prefill the
 	// connection stays silent for minutes; without this marker clients have
 	// no way to distinguish "thinking/working" from "frozen".
 	EventModelRequestStarted EventType = "model_request_started"
-	EventThinkingDelta      EventType = "thinking_delta"
-	EventToolCallDetected   EventType = "tool_call_detected"
-	EventToolStarted        EventType = "tool_started"
-	EventToolFinished       EventType = "tool_finished"
-	EventCompactionStarted  EventType = "compaction_started"
-	EventCompactionProgress EventType = "compaction_progress"
-	EventCompacted          EventType = "compacted"
-	EventCompactionSkipped  EventType = "compaction_skipped"
-	EventRunFinished        EventType = "run_finished"
-	EventError              EventType = "error"
+	EventThinkingDelta       EventType = "thinking_delta"
+	EventToolCallDetected    EventType = "tool_call_detected"
+	EventToolStarted         EventType = "tool_started"
+	EventToolFinished        EventType = "tool_finished"
+	EventCompactionStarted   EventType = "compaction_started"
+	EventCompactionProgress  EventType = "compaction_progress"
+	EventCompacted           EventType = "compacted"
+	EventCompactionSkipped   EventType = "compaction_skipped"
+	EventRunFinished         EventType = "run_finished"
+	EventError               EventType = "error"
 )
 
 // ToolStatus is the typed lifecycle state for a tool call, carried on
@@ -63,6 +64,15 @@ const (
 	CompactionTriggerError      CompactionTrigger = "error"
 	CompactionTriggerDue        CompactionTrigger = "due"
 )
+
+type ReviewDecision struct {
+	Model     string        `json:"model,omitempty"`
+	Outcome   string        `json:"outcome"` // allow | deny
+	Risk      string        `json:"risk"`    // low | medium | high | critical
+	Rationale string        `json:"rationale,omitempty"`
+	Duration  time.Duration `json:"durationMs,omitempty"`
+	Calls     int           `json:"calls,omitempty"`
+}
 
 type Event struct {
 	Type              EventType         `json:"type"`

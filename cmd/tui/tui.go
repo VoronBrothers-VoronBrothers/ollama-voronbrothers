@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"unicode"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -14,6 +15,17 @@ import (
 	knowledge "github.com/ollama/ollama/internal/knowledge"
 	"github.com/ollama/ollama/version"
 )
+
+// TerminalText preserves line breaks and tabs while replacing untrusted terminal controls.
+func TerminalText(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	return strings.Map(func(r rune) rune {
+		if r != '\n' && r != '\t' && unicode.IsControl(r) {
+			return '�'
+		}
+		return r
+	}, s)
+}
 
 var (
 	versionStyle = lipgloss.NewStyle().

@@ -11,11 +11,3 @@ var (
 	// pending input. Used by auto-send logic in Readline().
 	ErrNoData = errors.New("no data available")
 )
-
-type InterruptError struct {
-	Line []rune
-}
-
-func (*InterruptError) Error() string {
-	return "Interrupted"
-}

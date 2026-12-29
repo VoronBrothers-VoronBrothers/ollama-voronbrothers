@@ -9,6 +9,8 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/ollama/ollama/cmd/tui"
 
 	coreagent "github.com/ollama/ollama/agent"
 )
@@ -32,6 +34,30 @@ type chatApprovalPrompt struct {
 	request coreagent.ApprovalRequest
 	reply   chan<- coreagent.Approval
 	cursor  int
+}
+
+func reviewLines(review *coreagent.ReviewDecision, width int) []string {
+	title := "Auto review"
+	switch review.Outcome {
+	case "deny":
+		title += " denied"
+	case "allow":
+		title += " allowed"
+	}
+	var meta string
+	if review.Risk != "" {
+		meta += " (" + review.Risk + " risk)"
+	}
+	if review.Model != "" {
+		meta += " · " + review.Model
+	}
+	header := chatHeaderStyle.Render(title) + chatMetaStyle.Render(tui.TerminalText(meta))
+	lines := strings.Split(ansi.Wrap(header, width, ""), "\n")
+	if reason := strings.TrimSpace(review.Rationale); reason != "" {
+		text := ansi.Wrap(tui.TerminalText(reason), width-2, "")
+		lines = append(lines, indentLines(strings.Split(text, "\n"), "  ")...)
+	}
+	return lines
 }
 
 func (m chatModel) approvalPrompterForRun(controller *chatApprovalController) coreagent.ApprovalPrompter {
