@@ -11,6 +11,7 @@ const (
 	CapabilityThinking   = Capability("thinking")
 	CapabilityImage      = Capability("image")
 	CapabilityAudio      = Capability("audio")
+	CapabilityVideo      = Capability("video")
 	CapabilityDecision   = Capability("decision")
 	CapabilitySpeech     = Capability("speech")
 )
@@ -20,7 +21,7 @@ func (c Capability) IsValid() bool {
 	switch c {
 	case CapabilityCompletion, CapabilityTools, CapabilityInsert, CapabilityVision,
 		CapabilityEmbedding, CapabilityThinking, CapabilityImage, CapabilityAudio, CapabilityDecision,
-		CapabilitySpeech:
+		CapabilitySpeech, CapabilityVideo:
 		return true
 	default:
 		return false

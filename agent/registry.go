@@ -21,6 +21,9 @@ type ToolResult struct {
 	WorkingDir string
 	// Images are attached to the next user message so a multimodal model can see them.
 	Images []api.ImageData
+	// Videos are attached to the next user message as input_video parts so a
+	// video-capable model can watch them (llama.cpp mtmd, ffmpeg decode).
+	Videos []api.ImageData
 	// ResetContext asks the caller to drop the whole conversation and start a
 	// new one with this text as the first user message. The run stops here.
 	ResetContext string

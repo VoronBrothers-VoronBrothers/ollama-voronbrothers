@@ -552,6 +552,7 @@ func startLlamaServer(launch llamaServerLaunchConfig, out io.Writer) (cmd *exec.
 	// OLLAMA_SWA_FULL and only for vision/multimodal models (projectors set):
 	// text-only runs keep the smaller truncated SWA cache and save RAM.
 	params = appendSwaFullArgs(params, len(launch.projectors) > 0)
+	params = appendVideoArgs(params, len(launch.projectors) > 0)
 
 	// KV cache type — keys and values separately ([voron] per-model quantization)
 	if launch.kvK != "" {
@@ -816,6 +817,20 @@ func appendSwaFullArgs(params []string, visionOnly bool) []string {
 	}
 	if envconfig.SwaFull() {
 		return append(params, "--swa-full")
+	}
+	return params
+}
+
+// appendVideoArgs passes --video-fps to llama-server only for multimodal
+// models (projectors set): mtmd video decoding is only meaningful there.
+// The value comes from OLLAMA_AGENT_VIDEO_FPS (default 5).
+func appendVideoArgs(params []string, visionOnly bool) []string {
+	if !visionOnly {
+		return params
+	}
+	fps := envconfig.VideoFPS()
+	if fps > 0 {
+		return append(params, "--video-fps", strconv.Itoa(int(fps)))
 	}
 	return params
 }
@@ -2674,6 +2689,17 @@ func llamaServerChatMediaPart(media MediaData) (map[string]any, error) {
 			"input_audio": map[string]any{
 				"data":   base64.StdEncoding.EncodeToString(media.Data),
 				"format": format,
+			},
+		}, nil
+	}
+	if IsVideoFormat(media.Data) {
+		// llama.cpp mtmd decodes video by content via ffmpeg/ffprobe; the
+		// input_video part is accepted by llama-server's /v1/chat/completions
+		// when the model has a vision projector and MTMD_VIDEO is built in.
+		return map[string]any{
+			"type": "input_video",
+			"input_video": map[string]any{
+				"data": base64.StdEncoding.EncodeToString(media.Data),
 			},
 		}, nil
 	}

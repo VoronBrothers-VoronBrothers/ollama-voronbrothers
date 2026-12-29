@@ -182,12 +182,30 @@ func imageTaggedMessages(m *Model, msgs []api.Message, start int, clearImages bo
 				prompt = strings.Replace(prompt, "[img]", imgTag, 1)
 			}
 		}
+		// Videos ride the same media pipeline: llama.cpp mtmd decodes by
+		// content (ffmpeg), so a video blob needs the same [img-N] marker
+		// replacement in the rendered prompt; native llama-server chat
+		// receives it as an input_video part via MessageFromAPI.
+		for _, v := range msg.Videos {
+			mediaData := llm.NewMediaData(len(media), v)
+			media = append(media, mediaData)
+			if m.Config.Renderer != "" {
+				continue
+			}
+			imgTag := fmt.Sprintf("[img-%d]", mediaData.ID)
+			if !strings.Contains(prompt, "[img]") {
+				prefix += imgTag
+			} else {
+				prompt = strings.Replace(prompt, "[img]", imgTag, 1)
+			}
+		}
 
 		if m.Config.Renderer == "" {
 			renderMsgs[start+cnt].Content = prefix + prompt
 		}
 		if clearImages {
 			renderMsgs[start+cnt].Images = nil
+			renderMsgs[start+cnt].Videos = nil
 		}
 	}
 

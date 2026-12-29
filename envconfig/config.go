@@ -373,6 +373,12 @@ var (
 	// screenshots cost one vision token per ~28x28 patch, so capping the size
 	// bounds both upload volume and server-side encode time.
 	ViewImageMaxDim = Uint("OLLAMA_AGENT_VIEW_IMAGE_MAX_DIM", 1568)
+	// VideoFPS is the recording fps for view_video screen clips; llama.cpp
+	// mtmd resamples server-side to --video-fps (default 5).
+	VideoFPS = Uint("OLLAMA_AGENT_VIDEO_FPS", 5)
+	// VideoDurationSec is the default recording length (seconds) for
+	// view_video screen clips (default 2).
+	VideoDurationSec = Uint("OLLAMA_AGENT_VIDEO_DURATION_SEC", 2)
 )
 
 func Uint64(key string, defaultValue uint64) func() uint64 {

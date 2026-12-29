@@ -444,6 +444,7 @@ func (s *Session) runToolStep(ctx context.Context, st *runState) error {
 	// executeToolCalls estimates and appends against a bounded history. The
 	// newest images are attached right after this step.
 	st.messages = s.pruneRunHistoryImages(st.opts, st.messages)
+	st.messages = s.pruneRunHistoryVideos(st.messages)
 
 	batch, err := s.executeToolCalls(ctx, st.runID, st.opts, st.messages, st.pendingToolCalls)
 	if err != nil {
@@ -457,6 +458,7 @@ func (s *Session) runToolStep(ctx context.Context, st *runState) error {
 	// if compaction is skipped or fails later in this round. The newest images
 	// (this batch) are always kept.
 	st.messages = s.pruneRunHistoryImages(st.opts, st.messages)
+	st.messages = s.pruneRunHistoryVideos(st.messages)
 	st.alarms = append(st.alarms, batch.alarms...)
 	st.toolBatch = &batch
 	st.phase = runPhaseCompact
@@ -798,6 +800,15 @@ func (s *Session) executeToolCalls(ctx context.Context, runID string, opts RunOp
 			}
 			batch.messages = append(batch.messages, imgMsg)
 			batchTokens += estimateMessagesTokens([]api.Message{imgMsg})
+		}
+		if len(result.Videos) > 0 {
+			vidMsg := api.Message{
+				Role:    "user",
+				Content: fmt.Sprintf("[video attached]"),
+				Videos:  result.Videos,
+			}
+			batch.messages = append(batch.messages, vidMsg)
+			batchTokens += estimateMessagesTokens([]api.Message{vidMsg})
 		}
 
 		if toolOutputFullyOmitted(content) {
@@ -1282,6 +1293,37 @@ func maxHistoryImages() int {
 		return int(n)
 	}
 	return defaultMaxHistoryImages
+}
+
+// pruneRunHistoryVideos keeps only the newest video-bearing message: earlier
+// ones lose their Videos and get a '[video removed from history]' marker.
+// A video clip is far heavier than an image, so keeping more than one in
+// context re-encodes the whole clip on every cache miss.
+func (s *Session) pruneRunHistoryVideos(messages []api.Message) []api.Message {
+	idx := make([]int, 0)
+	for i, msg := range messages {
+		if len(msg.Videos) > 0 {
+			idx = append(idx, i)
+		}
+	}
+	if len(idx) <= 1 {
+		return messages
+	}
+	out := make([]api.Message, len(messages))
+	copy(out, messages)
+	for _, i := range idx[:len(idx)-1] {
+		msg := out[i]
+		msg.Videos = nil
+		if !strings.Contains(msg.Content, "[video removed from history]") {
+			if strings.TrimSpace(msg.Content) == "" {
+				msg.Content = "[video removed from history]"
+			} else if msg.Role != "tool" && !strings.HasSuffix(msg.Content, "\n") {
+				msg.Content += "\n[video removed from history]"
+			}
+		}
+		out[i] = msg
+	}
+	return out
 }
 
 // pruneRunHistoryImages keeps images only on the newest maxHistoryImages()

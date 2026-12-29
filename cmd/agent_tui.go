@@ -307,6 +307,12 @@ func agentToolsRegistry(ctx context.Context, client *api.Client, modelName strin
 	if agentModelSupportsMultimodal(ctx, client, modelName) {
 		registry.Register(&agenttools.ViewImage{})
 	}
+	// view_video only for video-capable models (vision projector + ffmpeg),
+	// mirroring view_image's hiding for non-vision models; also gated by
+	// the OLLAMA_AGENT_TOOL_VIEW_VIDEO toggle.
+	if envconfig.ToolEnabled("OLLAMA_AGENT_TOOL_VIEW_VIDEO") && agentModelSupportsVideo(ctx, client, modelName) {
+		registry.Register(&agenttools.ViewVideo{})
+	}
 	if len(skillCatalog.List()) > 0 {
 		registry.Register(&agenttools.Skill{Catalog: skillCatalog})
 	}
@@ -365,6 +371,30 @@ func agentModelSupportsMultimodal(ctx context.Context, client *api.Client, model
 		return false
 	}
 	return showResponseSupportsMultimodal(resp)
+}
+
+func agentModelSupportsVideo(ctx context.Context, client *api.Client, modelName string) bool {
+	if client == nil || strings.TrimSpace(modelName) == "" {
+		return false
+	}
+	resp, err := client.Show(ctx, &api.ShowRequest{Model: modelName})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "\033[1mwarning:\033[0m could not check model video capability: %v\n", err)
+		return false
+	}
+	return showResponseSupportsVideo(resp)
+}
+
+func showResponseSupportsVideo(resp *api.ShowResponse) bool {
+	if resp == nil {
+		return false
+	}
+	if slices.Contains(resp.Capabilities, model.CapabilityVideo) {
+		return true
+	}
+	// Fallback for models whose Modelfile omits the video capability but
+	// ship a vision projector (ffmpeg presence is checked server-side).
+	return showResponseSupportsMultimodal(resp) && len(resp.ProjectorInfo) != 0
 }
 
 func showResponseSupportsMultimodal(resp *api.ShowResponse) bool {

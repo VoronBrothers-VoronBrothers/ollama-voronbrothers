@@ -178,6 +178,7 @@ const (
 	MediaKindUnknown MediaKind = ""
 	MediaKindImage   MediaKind = "image"
 	MediaKindAudio   MediaKind = "audio"
+	MediaKindVideo   MediaKind = "video"
 )
 
 type MediaData struct {
@@ -198,9 +199,12 @@ type Message struct {
 }
 
 func MessageFromAPI(msg api.Message) Message {
-	media := make([]MediaData, len(msg.Images))
+	media := make([]MediaData, 0, len(msg.Images)+len(msg.Videos))
 	for i, data := range msg.Images {
-		media[i] = NewMediaData(i, data)
+		media = append(media, NewMediaData(i, data))
+	}
+	for _, data := range msg.Videos {
+		media = append(media, NewMediaData(len(media), data))
 	}
 
 	return Message{
