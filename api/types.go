@@ -522,12 +522,21 @@ func mapToTypeScriptType(jsonType string) string {
 	}
 }
 
+// ToolFunctionParameters is a tool's JSON-schema parameters object.
+//
+// Properties is `omitempty` on purpose: a nil Properties must not marshal as
+// "properties": null, because llama.cpp's JSON-schema builder
+// (common/json-schema.cpp) rejects a null properties value with "JSON schema
+// error at #: properties must be an object" — so a single argument-less tool
+// (screenshot, windows, ...) breaks the whole request. Omitting the key keeps
+// {"type":"object"} meaning "any object"; writing "properties":{} would
+// instead mean "no properties allowed".
 type ToolFunctionParameters struct {
 	Type       string             `json:"type"`
 	Defs       any                `json:"$defs,omitempty"`
 	Items      any                `json:"items,omitempty"`
 	Required   []string           `json:"required,omitempty"`
-	Properties *ToolPropertiesMap `json:"properties"`
+	Properties *ToolPropertiesMap `json:"properties,omitempty"`
 
 	Extra map[string]any `json:"-"`
 }

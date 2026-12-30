@@ -194,6 +194,14 @@ type llamaServerRunner struct {
 	launch                  llamaServerLaunchConfig
 	output                  *memoryParsingWriter
 	mmprojOffloadOOMRetried bool
+	// mmprojAllocFail records the llama-server log line that shows a failed
+	// GPU allocation for the multimodal projector during startup. llama.cpp
+	// logs the failed cudaMalloc and recovers (the projector just stays on
+	// the device it could allocate on), so llama-server still reports
+	// /health "ok". Every later request then dies with a bare
+	// "CUDA error: out of memory". Load() turns this into a startup OOM so
+	// the projector-CPU retry gets a chance.
+	mmprojAllocFail string
 
 	specialOnce sync.Once
 	special     *specialTokens
@@ -1310,7 +1318,15 @@ func imageTokenServerArgs(modelArch string) []string {
 func (s *llamaServerRunner) Load(ctx context.Context, systemInfo ml.SystemInfo, gpus []ml.DeviceInfo, _ bool) ([]ml.DeviceID, error) {
 	slog.Info("loading model via llama-server", "model", s.modelPath)
 
-	if err := s.WaitUntilRunning(ctx); err != nil {
+	err := s.WaitUntilRunning(ctx)
+	if err == nil {
+		// llama-server survives a failed projector allocation: it logs the
+		// failed cudaMalloc, still reports /health "ok", and then every
+		// request dies with a bare "CUDA error: out of memory". Treat it as a
+		// startup OOM so the projector-CPU retry below gets its chance.
+		err = s.projectorAllocError()
+	}
+	if err != nil {
 		retried, retryErr := s.retryWithMMProjCPUOffload(err)
 		if retryErr != nil {
 			return nil, retryErr
@@ -1319,6 +1335,9 @@ func (s *llamaServerRunner) Load(ctx context.Context, systemInfo ml.SystemInfo, 
 			return nil, err
 		}
 		if err := s.WaitUntilRunning(ctx); err != nil {
+			return nil, fmt.Errorf("llama-server startup failed after projector CPU offload retry: %w", err)
+		}
+		if err := s.projectorAllocError(); err != nil {
 			return nil, fmt.Errorf("llama-server startup failed after projector CPU offload retry: %w", err)
 		}
 	}
@@ -1347,6 +1366,22 @@ func (s *llamaServerRunner) Load(ctx context.Context, systemInfo ml.SystemInfo, 
 	}
 
 	return deviceIDs, nil
+}
+
+// projectorAllocError returns the startup error for a projector whose GPU
+// buffers could not be allocated, or nil when the projector (if any) came up.
+// llama-server does not fail on this: llama.cpp logs the failed cudaMalloc and
+// keeps going, so health reports "ok" while every request later dies with a
+// bare "CUDA error: out of memory". Classifying it as an out-of-memory error
+// lets retryWithMMProjCPUOffload move the projector to the CPU.
+func (s *llamaServerRunner) projectorAllocError() error {
+	s.memoryMu.RLock()
+	line := s.mmprojAllocFail
+	s.memoryMu.RUnlock()
+	if line == "" {
+		return nil
+	}
+	return fmt.Errorf("llama-server reported out of memory during startup: multimodal projector GPU allocation failed: %s", line)
 }
 
 func (s *llamaServerRunner) retryWithMMProjCPUOffload(loadErr error) (bool, error) {
@@ -1399,9 +1434,20 @@ func (s *llamaServerRunner) resetLoadAccounting() {
 	for k := range s.systemFreeAtLoad {
 		delete(s.systemFreeAtLoad, k)
 	}
+	s.mmprojAllocFail = ""
+	if s.output != nil {
+		s.output.resetProjectorScan()
+	}
 	if s.status != nil {
 		s.status.SetLastError("")
 	}
+}
+
+// resetProjectorScan forgets the projector-alloc scan state of the previous
+// llama-server process (the retry starts a fresh one whose log begins anew).
+func (w *memoryParsingWriter) resetProjectorScan() {
+	w.carry = nil
+	w.inMMProjSection = false
 }
 
 func (s *llamaServerRunner) hasParsedVRAM() bool {
@@ -3251,7 +3297,26 @@ type memoryParsingWriter struct {
 	runner  *llamaServerRunner
 	buffers map[memoryBufferKey]memoryBuffer
 	gen     int // bumped when llama-server starts loading a draft/MTP model
+
+	// carry holds the trailing, not-yet-newline-terminated bytes of the
+	// current write so multi-line projector checks see whole lines.
+	carry []byte
+	// inMMProjSection is true between "mtmd_backends: using <GPU> backend"
+	// and "load_model: loaded multimodal model": the window in which
+	// llama.cpp allocates the multimodal projector's GPU buffers.
+	inMMProjSection bool
 }
+
+// mmprojGPUBackendRegex matches the line that opens the multimodal projector's
+// GPU-allocation window, e.g. "mtmd_backends: using CUDA0 backend". The CPU
+// backend is excluded: it cannot fail a cudaMalloc.
+var mmprojGPUBackendRegex = regexp.MustCompile(`mtmd_backends:\s+using\s+(\S+)\s+backend`)
+
+// mmprojFailedAllocRegex matches the log lines llama.cpp emits when it cannot
+// allocate the projector's device buffer. It logs the failure and carries on
+// (mtmd ignores the failed reserve), so the server still reports "ready" and
+// every later request dies with "CUDA error: out of memory".
+var mmprojFailedAllocRegex = regexp.MustCompile(`ggml_backend_cuda_buffer_type_alloc_buffer:.*cudaMalloc failed|failed to allocate \S+ buffer of size`)
 
 type memoryBufferKey struct {
 	component string
@@ -3312,11 +3377,60 @@ func deviceName(backendName string) string {
 	return backendName
 }
 
+// scanProjectorAlloc watches the llama-server log for a multimodal projector
+// that could not get its GPU buffers. llama.cpp logs the failed allocation
+// (cudaMalloc failed: out of memory / failed to allocate CUDA0 buffer) and
+// carries on: mtmd ignores the failed reserve, the server still reports
+// /health "ok", and then every request dies with a bare "CUDA error: out of
+// memory". We only look inside the window between "mtmd_backends: using
+// <backend> backend" and "load_model: loaded multimodal model" so an
+// unrelated allocation failure elsewhere in the log cannot trip it.
+func (w *memoryParsingWriter) scanProjectorAlloc(b []byte) {
+	// Reassemble lines: llama-server writes arbitrary chunks, and the
+	// projector markers and the failure can land in different writes.
+	w.carry = append(w.carry, b...)
+	var failed string
+	for {
+		i := bytes.IndexByte(w.carry, '\n')
+		if i < 0 {
+			break
+		}
+		line := string(w.carry[:i])
+		w.carry = w.carry[i+1:]
+		switch {
+		case mmprojGPUBackendRegex.MatchString(line):
+			// "using CPU backend" cannot fail a cudaMalloc — stay out.
+			m := mmprojGPUBackendRegex.FindStringSubmatch(line)
+			w.inMMProjSection = !strings.EqualFold(m[1], "CPU")
+		case strings.Contains(line, "loaded multimodal model"):
+			w.inMMProjSection = false
+		case w.inMMProjSection && mmprojFailedAllocRegex.MatchString(line):
+			if failed == "" {
+				failed = strings.TrimSpace(line)
+			}
+		}
+	}
+	// Keep the tail bounded if llama-server ever emits a very long line.
+	if len(w.carry) > 4096 {
+		w.carry = w.carry[len(w.carry)-4096:]
+	}
+	if failed == "" {
+		return
+	}
+	w.runner.memoryMu.Lock()
+	defer w.runner.memoryMu.Unlock()
+	if w.runner.mmprojAllocFail == "" {
+		w.runner.mmprojAllocFail = failed
+	}
+}
+
 func (w *memoryParsingWriter) Write(b []byte) (int, error) {
 	if w.runner != nil {
 		if len(b) > 0 && w.runner.loadTracking.Load() {
 			w.runner.noteLoadActivity(time.Now())
 		}
+
+		w.scanProjectorAlloc(b)
 
 		func() {
 			w.runner.memoryMu.Lock()

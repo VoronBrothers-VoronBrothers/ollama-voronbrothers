@@ -525,6 +525,23 @@ TUI: пункт меню **Service** — сервисные операции.
 - TUI: **Service** → **Effective env vars** — переменная видна в таблице (группа GPU / VRAM) с effective-значением и источником.
 - Справочник справляется из единого реестра `envconfig/registry.go` (секция GPU / VRAM).
 
+### Обходы багов llama.cpp
+
+- **`"properties": null` в схеме инструмента** — `api.ToolFunctionParameters.Properties` помечено `json:"properties,omitempty"`.
+  У инструментов без аргументов (`screenshot`, `windows`) `Properties == nil`, и раньше в JSON уходило
+  `"properties":null`. llama.cpp `b13792` (`common/json-schema.cpp`) такое отвергает:
+  `500 JSON schema error at #: properties must be an object` — падал весь запрос, а не только один инструмент.
+  Теперь ключ просто отсутствует: `{"type":"object"}` = «любой объект». Писать `"properties":{}` нельзя —
+  это значит «свойств не разрешено».
+- **Проглоченный OOM мультимодального проектора** — llama.cpp логирует `cudaMalloc failed: out of memory`
+  при аллокации GPU-буферов mmproj, **но не падает**: mtmd игнорирует неудачный reserve, `/health` отвечает `ok`,
+  а каждый следующий запрос умирает с голым `CUDA error: out of memory`. `llm/llama_server.go`
+  (`memoryParsingWriter.scanProjectorAlloc` + `projectorAllocError`) ловит такую строку **только внутри окна**
+  `mtmd_backends: using <GPU> backend` → `load_model: loaded multimodal model` и превращает её в startup OOM —
+  срабатывает штатный ретрай `retryWithMMProjCPUOffload` с `--no-mmproj-offload` (проектор уходит на CPU).
+  Актуально при большом `num_ctx` (например 200000): текстовые веса + KV занимают почти всю VRAM,
+  а проектору (≈2 GiB) места уже нет.
+
 ### База знаний (RAG)
 
 Каталог `~/.ollama/knowledge/` для документов (`.txt`, `.md`, **`.pdf`** — извлечение через `pdftotext`).

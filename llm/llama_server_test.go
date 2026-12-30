@@ -4610,3 +4610,154 @@ func TestLlamaServerRejectsMediaWithTokenizedPrompt(t *testing.T) {
 		t.Fatalf("generated %v, error %v", *generated, err)
 	}
 }
+
+func TestMemoryParsingWriterFlagsProjectorGPUAllocFailure(t *testing.T) {
+	lines := []string{
+		"load_hparams: model size:         1960.04 MiB\n",
+		"mtmd_backends: using CUDA0 backend\n",
+		"get_dummy_batch: warmup with image size = 896 x 896\n",
+		"ggml_backend_cuda_buffer_type_alloc_buffer: allocating 262.45 MiB on device 0: cudaMalloc failed: out of memory\n",
+		"ggml_gallocr_reserve_n_impl: failed to allocate CUDA0 buffer of size 275202048\n",
+		"reserve_compute_meta: graph splits = 1, nodes = 1796\n",
+		"srv    load_model: loaded multimodal model, '/blobs/sha256-8934'\n",
+	}
+
+	runner := &llamaServerRunner{vramByDevice: make(map[string]uint64)}
+	w := &memoryParsingWriter{inner: io.Discard, runner: runner}
+	for _, line := range lines {
+		if _, err := w.Write([]byte(line)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	err := runner.projectorAllocError()
+	if err == nil {
+		t.Fatal("expected a projector allocation error")
+	}
+	if !IsOutOfMemory(err) {
+		t.Fatalf("expected an out-of-memory classified error, got %q", err)
+	}
+	if !strings.Contains(err.Error(), "cudaMalloc failed") {
+		t.Fatalf("expected the llama-server log line in the error, got %q", err)
+	}
+}
+
+func TestMemoryParsingWriterIgnoresProjectorFailureOutsideSection(t *testing.T) {
+	// Same failure lines, but the projector section never opened: a failed
+	// allocation elsewhere must not be reported as a projector OOM.
+	lines := []string{
+		"ggml_backend_cuda_buffer_type_alloc_buffer: allocating 262.45 MiB on device 0: cudaMalloc failed: out of memory\n",
+		"ggml_gallocr_reserve_n_impl: failed to allocate CUDA0 buffer of size 275202048\n",
+	}
+
+	runner := &llamaServerRunner{vramByDevice: make(map[string]uint64)}
+	w := &memoryParsingWriter{inner: io.Discard, runner: runner}
+	for _, line := range lines {
+		if _, err := w.Write([]byte(line)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := runner.projectorAllocError(); err != nil {
+		t.Fatalf("unexpected projector allocation error: %v", err)
+	}
+}
+
+func TestMemoryParsingWriterIgnoresProjectorFailureAfterLoadCompletes(t *testing.T) {
+	lines := []string{
+		"mtmd_backends: using CUDA0 backend\n",
+		"srv    load_model: loaded multimodal model, '/blobs/sha256-8934'\n",
+		"ggml_backend_cuda_buffer_type_alloc_buffer: allocating 262.45 MiB on device 0: cudaMalloc failed: out of memory\n",
+	}
+
+	runner := &llamaServerRunner{vramByDevice: make(map[string]uint64)}
+	w := &memoryParsingWriter{inner: io.Discard, runner: runner}
+	for _, line := range lines {
+		if _, err := w.Write([]byte(line)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := runner.projectorAllocError(); err != nil {
+		t.Fatalf("unexpected projector allocation error: %v", err)
+	}
+}
+
+func TestMemoryParsingWriterIgnoresCPUProjectorBackend(t *testing.T) {
+	lines := []string{
+		"mtmd_backends: using CPU backend\n",
+		"ggml_backend_cuda_buffer_type_alloc_buffer: allocating 262.45 MiB on device 0: cudaMalloc failed: out of memory\n",
+	}
+
+	runner := &llamaServerRunner{vramByDevice: make(map[string]uint64)}
+	w := &memoryParsingWriter{inner: io.Discard, runner: runner}
+	for _, line := range lines {
+		if _, err := w.Write([]byte(line)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := runner.projectorAllocError(); err != nil {
+		t.Fatalf("unexpected projector allocation error: %v", err)
+	}
+}
+
+func TestMemoryParsingWriterFindsProjectorFailureAcrossChunks(t *testing.T) {
+	// llama-server writes arbitrary chunks: the marker and the failure can be
+	// split across writes and even mid-line.
+	chunks := []string{
+		"mtmd_backends: using CUDA",
+		"0 backend\nggml_backend_cuda_buffer_type_alloc_buffer: alloc",
+		"ating 262.45 MiB on device 0: cudaMalloc failed: out of memory\n",
+	}
+
+	runner := &llamaServerRunner{vramByDevice: make(map[string]uint64)}
+	w := &memoryParsingWriter{inner: io.Discard, runner: runner}
+	for _, chunk := range chunks {
+		if _, err := w.Write([]byte(chunk)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := runner.projectorAllocError(); err == nil {
+		t.Fatal("expected a projector allocation error")
+	}
+}
+
+func TestShouldRetryMMProjCPUOffloadForProjectorAllocFailure(t *testing.T) {
+	// The retry gate must accept the swallowed projector OOM the same way it
+	// accepts a process-level startup OOM.
+	runner := &llamaServerRunner{
+		launch: llamaServerLaunchConfig{
+			modelArch:    "muse-glimmer",
+			projectors:   []string{"mmproj.gguf"},
+			opts:         api.DefaultOptions(),
+			gpus:         []ml.DeviceInfo{{DeviceID: ml.DeviceID{Library: "CUDA"}, FreeMemory: 24 << 30}},
+			mmprojMemory: 1960 << 20,
+			modelLayers:  53,
+		},
+	}
+	err := errors.New("llama-server reported out of memory during startup: multimodal projector GPU allocation failed: cudaMalloc failed: out of memory")
+	if !runner.shouldRetryMMProjCPUOffload(err) {
+		t.Fatal("expected the projector CPU offload retry to be allowed")
+	}
+}
+
+func TestResetLoadAccountingClearsProjectorAllocFailure(t *testing.T) {
+	runner := &llamaServerRunner{vramByDevice: make(map[string]uint64)}
+	w := &memoryParsingWriter{inner: io.Discard, runner: runner}
+	if _, err := w.Write([]byte("mtmd_backends: using CUDA0 backend\n")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte("ggml_backend_cuda_buffer_type_alloc_buffer: allocating 262.45 MiB on device 0: cudaMalloc failed: out of memory\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.projectorAllocError(); err == nil {
+		t.Fatal("expected a projector allocation error before the reset")
+	}
+
+	runner.resetLoadAccounting()
+	if err := runner.projectorAllocError(); err != nil {
+		t.Fatalf("unexpected projector allocation error after reset: %v", err)
+	}
+}
