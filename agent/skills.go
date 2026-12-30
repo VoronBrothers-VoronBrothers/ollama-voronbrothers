@@ -16,11 +16,10 @@ import (
 )
 
 const (
-	// SkillsDirEnv overrides the user-level Ollama-owned skills directory. The
-	// cross-client .agents/skills/ convention and project-level .ollama/skills/
-	// are also scanned (see LoadDefaultSkills); on a name collision, Ollama-owned
-	// directories take precedence over .agents/skills/, and project-level takes
-	// precedence over user-level.
+	// SkillsDirEnv overrides the user-level Ollama-owned skills directory. It is
+	// the ONLY directory scanned for skills (see LoadDefaultSkills): no
+	// cross-client ~/.agents/skills/ and no project-local .agents/.ollama
+	// skill roots are ever loaded.
 	SkillsDirEnv  = "OLLAMA_SKILLS"
 	skillFilename = "SKILL.md"
 	maxSkillBytes = 1 << 20
@@ -39,7 +38,7 @@ Create a focused, reusable instruction package. Treat a skill as guidance for th
 
 Create user skills beside this one. The skill directory shown in the loaded skill context is this skill's location; its parent is the user skill root. This bundled skill normally lives at ~/.ollama/skills/skill-creator, so new user skills normally go at ~/.ollama/skills/<skill-name>/SKILL.md.
 
-Use a project-local skill directory only when the user asks to keep the skill with that project. Do not overwrite an existing skill without the user's approval. New and changed skills are discovered when the agent starts, so tell the user to begin a new agent session afterward.
+Do not overwrite an existing skill without the user's approval. New and changed skills are discovered when the agent starts, so tell the user to begin a new agent session afterward.
 
 ## Follow the required shape
 
@@ -196,18 +195,11 @@ func DiscoverSkills(dir string) (*SkillCatalog, error) {
 	return catalog, nil
 }
 
-// LoadDefaultSkills discovers skills from the spec's scopes, merged with
-// deterministic precedence. Roots are scanned lowest-precedence first so later
-// roots override earlier ones on name collisions (recording a diagnostic):
-//
-//  1. ~/.agents/skills/              (user, cross-client)
-//  2. user Ollama skills dir          (user, Ollama-owned; SkillsDir)
-//  3. <project>/.agents/skills/      (project, cross-client)
-//  4. <project>/.ollama/skills/      (project, Ollama-owned)
-//
-// Project-level overrides user-level, and within a scope Ollama-owned
-// directories override .agents/skills/. projectDir is the agent's working
-// directory at startup (discovery is a session-start snapshot per the spec).
+// LoadDefaultSkills discovers skills ONLY from the user Ollama skills dir
+// (SkillsDir(), i.e. ~/.ollama/skills/ by default). No other roots are
+// scanned: neither the cross-client ~/.agents/skills/ nor any project-local
+// .agents/skills/ or .ollama/skills/. The projectDir parameter is kept for
+// API compatibility but is ignored. Discovery is a session-start snapshot.
 func LoadDefaultSkills(projectDir string) (*SkillCatalog, error) {
 	roots, err := defaultSkillRoots(projectDir)
 	if err != nil {
@@ -230,9 +222,6 @@ func LoadDefaultSkills(projectDir string) (*SkillCatalog, error) {
 		}
 		catalog.diagnostics = append(catalog.diagnostics, sub.diagnostics...)
 		for _, skill := range sub.skills {
-			// Name collisions across roots are expected precedence resolution,
-			// not errors: later (higher-precedence) roots legitimately override
-			// earlier ones. The skill is still loaded; no diagnostic needed.
 			catalog.skills[skill.Name] = skill
 		}
 	}
@@ -273,7 +262,6 @@ type skillRoot struct {
 	path string
 }
 
-
 // SkillImportResult describes one import attempt. Failed skills do not prevent
 // other valid skills in the same source root from being imported.
 type SkillImportResult struct {
@@ -309,9 +297,8 @@ func ImportSkills(source string) (SkillImportResult, error) {
 	return importSkillsFromRoots(source, conventionalSkillImportRoots(home), destination)
 }
 
-// RemoveSkill deletes the on-disk skill directory matching name from every
-// scanned scope in precedence order: project .ollama/skills, project
-// .agents/skills, the user Ollama skills dir (SkillsDir), then ~/.agents/skills.
+// RemoveSkill deletes the on-disk skill directory matching name from the only
+// scanned skills directory (SkillsDir(), i.e. ~/.ollama/skills/ by default).
 // It returns the removed directories. The bundled skill-creator is protected
 // because every catalog load reinstalls it.
 func RemoveSkill(projectDir string, name string) ([]string, error) {
@@ -321,21 +308,12 @@ func RemoveSkill(projectDir string, name string) ([]string, error) {
 	if name == bundledSkillCreatorName {
 		return nil, fmt.Errorf("%s is a bundled skill and cannot be removed; it is reinstalled on every load", name)
 	}
-	roots := []string{}
-	projectDir = strings.TrimSpace(projectDir)
-	if projectDir != "" {
-		if abs, err := filepath.Abs(projectDir); err == nil {
-			roots = append(roots, filepath.Join(abs, ".ollama", "skills"), filepath.Join(abs, ".agents", "skills"))
-		}
-	}
+	_ = projectDir // only SkillsDir() is scanned; projectDir is ignored
 	userOllama, err := SkillsDir()
 	if err != nil {
 		return nil, fmt.Errorf("resolve skills directory: %w", err)
 	}
-	roots = append(roots, userOllama)
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		roots = append(roots, filepath.Join(home, ".agents", "skills"))
-	}
+	roots := []string{userOllama}
 	var removed []string
 	for _, root := range roots {
 		dir := filepath.Join(root, name)
@@ -667,56 +645,17 @@ func sameImportFile(first, second string) (bool, error) {
 	}
 }
 
-// defaultSkillRoots returns skill directories ordered lowest- to
-// highest-precedence. Non-existent directories are scanned harmlessly
-// (DiscoverSkills skips them).
-
-
-func projectSkillRoots(dir string) []skillRoot {
-	return []skillRoot{
-		{path: filepath.Join(dir, ".agents", "skills")},
-		{path: filepath.Join(dir, ".ollama", "skills")},
-	}
-}
-
-func HasProjectSkills(dir string) bool {
-	if dir == "" {
-		return false
-	}
-	for _, root := range projectSkillRoots(dir) {
-		entries, _ := os.ReadDir(root.path)
-		for _, entry := range entries {
-			if !skillName.MatchString(entry.Name()) {
-				continue
-			}
-			info, err := os.Stat(filepath.Join(root.path, entry.Name(), skillFilename))
-			if err == nil && info.Mode().IsRegular() {
-				return true
-			}
-		}
-	}
-	return false
-}
-
+// defaultSkillRoots returns the single scanned skills directory:
+// SkillsDir() only (default ~/.ollama/skills/). projectDir is ignored —
+// ~/.agents/skills/ and project-local skill roots are never loaded.
+// Non-existent directories are scanned harmlessly (DiscoverSkills skips them).
 func defaultSkillRoots(projectDir string) ([]skillRoot, error) {
-	var roots []skillRoot
-
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		roots = append(roots, skillRoot{path: filepath.Join(home, ".agents", "skills")})
-	}
-
+	_ = projectDir
 	userOllama, err := SkillsDir()
 	if err != nil {
 		return nil, err
 	}
-	roots = append(roots, skillRoot{path: userOllama})
-
-	if projectDir != "" {
-		if abs, err := filepath.Abs(projectDir); err == nil {
-			roots = append(roots, projectSkillRoots(abs)...)
-		}
-	}
-	return roots, nil
+	return []skillRoot{{path: userOllama}}, nil
 }
 
 func (c *SkillCatalog) Dir() string {

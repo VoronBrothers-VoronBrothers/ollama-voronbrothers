@@ -120,6 +120,7 @@ func TestLoadDefaultSkillsContinuesAfterBadRoot(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	project := t.TempDir()
 	writeCatalogSkill(t, filepath.Join(project, ".ollama", "skills"), "release-notes", "project instructions")
+	// projectDir is ignored now: only SkillsDir() (badRoot) is scanned.
 
 	badRoot := filepath.Join(t.TempDir(), "not-a-directory")
 	if runtime.GOOS == "windows" {
@@ -135,8 +136,8 @@ func TestLoadDefaultSkillsContinuesAfterBadRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := catalog.Load("release-notes"); err != nil {
-		t.Fatalf("valid skill was hidden by bad root: %v", err)
+	if _, err := catalog.Load("release-notes"); err == nil {
+		t.Fatal("project-local skill must not be loaded")
 	}
 	if _, err := catalog.Load(bundledSkillCreatorName); err != nil {
 		t.Fatalf("bundled skill was hidden by bad root: %v", err)
@@ -231,7 +232,7 @@ func TestSkillsDirUsesOverrideAndXDG(t *testing.T) {
 	}
 }
 
-func TestLoadDefaultSkillsPrecedenceAndCollisions(t *testing.T) {
+func TestLoadDefaultSkillsOnlyScansSkillsDir(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home) // Windows: os.UserHomeDir uses %USERPROFILE%
@@ -244,35 +245,21 @@ func TestLoadDefaultSkillsPrecedenceAndCollisions(t *testing.T) {
 	projectAgents := filepath.Join(project, ".agents", "skills")
 	projectOllama := filepath.Join(project, ".ollama", "skills")
 
-	// release-notes exists in all four roots; project ollama must win.
-	writeCatalogSkill(t, userAgents, "release-notes", "from user agents")
-	writeCatalogSkill(t, userOllama, "release-notes", "from user ollama")
-	writeCatalogSkill(t, projectOllama, "release-notes", "from project ollama")
-	// code-review exists in both project roots; project ollama beats project agents.
-	writeCatalogSkill(t, projectAgents, "code-review", "from project agents")
-	writeCatalogSkill(t, projectOllama, "code-review", "from project ollama")
-	// unique appears only in user ollama (via env override).
-	writeCatalogSkill(t, userOllama, "unique", "only here")
+	writeCatalogSkill(t, userAgents, "from-agents", "from user agents")
+	writeCatalogSkill(t, projectAgents, "from-project-agents", "from project agents")
+	writeCatalogSkill(t, projectOllama, "from-project-ollama", "from project ollama")
+	writeCatalogSkill(t, userOllama, "from-user-ollama", "only here")
 
 	catalog, err := LoadDefaultSkills(project)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rn, err := catalog.Load("release-notes")
-	if err != nil || !strings.Contains(rn.Instructions, "from project ollama") || !strings.Contains(rn.Path, ".ollama") {
-		t.Fatalf("release-notes = %#v, want project ollama to win", rn)
+	if _, err := catalog.Load("from-user-ollama"); err != nil {
+		t.Fatalf("skill should load from SkillsDir only: %v", err)
 	}
-	cr, err := catalog.Load("code-review")
-	if err != nil || !strings.Contains(cr.Instructions, "from project ollama") {
-		t.Fatalf("code-review = %#v, want project ollama to win over project agents", cr)
-	}
-	if _, err := catalog.Load("unique"); err != nil {
-		t.Fatalf("unique should load from user ollama: %v", err)
-	}
-	// Collisions are resolved silently by precedence — no diagnostics.
-	for _, d := range catalog.Diagnostics() {
-		if strings.Contains(d.Error(), "shadows") {
-			t.Fatalf("unexpected shadow diagnostic: %v", d)
+	for _, name := range []string{"from-agents", "from-project-agents", "from-project-ollama"} {
+		if _, err := catalog.Load(name); err == nil {
+			t.Fatalf("skill %q must not be loaded from non-SkillsDir roots", name)
 		}
 	}
 }
@@ -532,8 +519,11 @@ func TestRemoveSkill(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(removed) != 2 || !strings.Contains(removed[0], filepath.Join(".ollama", "skills")) || removed[1] != filepath.Join(userDir, "dup-skill") {
-		t.Fatalf("removed = %#v", removed)
+	if len(removed) != 1 || removed[0] != filepath.Join(userDir, "dup-skill") {
+		t.Fatalf("removed = %#v, want only SkillsDir copy", removed)
+	}
+	if _, err := os.Stat(filepath.Join(projectDir, ".ollama", "skills", "dup-skill")); err != nil {
+		t.Fatalf("project-local copy must be untouched: %v", err)
 	}
 	for _, p := range removed {
 		if _, err := os.Stat(p); !os.IsNotExist(err) {
