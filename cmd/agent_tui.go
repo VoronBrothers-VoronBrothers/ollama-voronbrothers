@@ -350,7 +350,9 @@ func agentToolsRegistry(ctx context.Context, client *api.Client, modelName strin
 	}
 	// RAG и поиск по файлам — stubs, будут расширены.
 	registry.Register(&agenttools.KnowledgeSearch{})
-	registry.Register(&agenttools.SearchFiles{})
+	if envconfig.ToolEnabled("OLLAMA_AGENT_TOOL_SEARCH_FILES") {
+		registry.Register(&agenttools.SearchFiles{})
+	}
 
 	if envconfig.Var("OLLAMA_AGENT_DISABLE_DELEGATE") == "" {
 		registry.Register(agenttools.NewDelegate())

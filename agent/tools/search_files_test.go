@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"github.com/ollama/ollama/envconfig"
 	"strings"
 	"testing"
 )
@@ -10,7 +11,7 @@ func TestRenderMatchesNoTruncation(t *testing.T) {
 		{path: "a.go", lineNo: 1, text: "foo"},
 		{path: "b.py", lineNo: 7, text: "bar"},
 	}
-	out := renderMatches(matches, defaultSearchLimit, 0)
+	out := renderMatches(matches, 25, 0)
 	if !strings.Contains(out, "Found 2 matches.") {
 		t.Fatalf("out = %q", out)
 	}
@@ -26,7 +27,7 @@ func TestRenderMatchesTruncation(t *testing.T) {
 	for i := range matches {
 		matches[i] = rgMatch{path: "f.txt", lineNo: i + 1, text: "x"}
 	}
-	out := renderMatches(matches, defaultSearchLimit, 0)
+	out := renderMatches(matches, 25, 0)
 	if !strings.Contains(out, "+5 more") {
 		t.Fatalf("expected truncation notice, got:\n%s", out)
 	}
@@ -65,7 +66,7 @@ func TestRenderMatchesOffsetPaging(t *testing.T) {
 }
 
 func TestRenderMatchesEmpty(t *testing.T) {
-	if out := renderMatches(nil, defaultSearchLimit, 0); out != "No matches found." {
+	if out := renderMatches(nil, 25, 0); out != "No matches found." {
 		t.Fatalf("out = %q", out)
 	}
 }
@@ -94,5 +95,22 @@ func TestRenderFileListOffset(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Fatalf("out missing %q:\n%s", want, out)
 		}
+	}
+}
+
+func TestSearchFilesDefaultLimitFromEnv(t *testing.T) {
+	// Default without override: 25 (preserves prior hardcoded behaviour).
+	t.Setenv("OLLAMA_AGENT_SEARCH_FILES_DEFAULT_LIMIT", "")
+	if got := envconfig.SearchFilesDefaultLimit(); got != 25 {
+		t.Fatalf("default limit = %d, want 25", got)
+	}
+	t.Setenv("OLLAMA_AGENT_SEARCH_FILES_DEFAULT_LIMIT", "10")
+	if got := envconfig.SearchFilesDefaultLimit(); got != 10 {
+		t.Fatalf("override limit = %d, want 10", got)
+	}
+	t.Setenv("OLLAMA_AGENT_SEARCH_FILES_DEFAULT_LIMIT", "0")
+	// 0 is handled in Execute (fallback 25) — accessor returns 0.
+	if got := envconfig.SearchFilesDefaultLimit(); got != 0 {
+		t.Fatalf("zero limit = %d, want 0", got)
 	}
 }

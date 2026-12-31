@@ -399,6 +399,10 @@ var (
 	// HoverSettleMs is how long `hover` waits after mousemove before
 	// capturing the preview screenshot (default 400ms).
 	HoverSettleMs = Uint("OLLAMA_AGENT_HOVER_SETTLE_MS", 400)
+	// SearchFilesDefaultLimit is the default `limit` for search_files when the
+	// model does not pass one (default 25, preserving prior behaviour). 0
+	// falls back to 25 in the tool — a 0 limit would return nothing.
+	SearchFilesDefaultLimit = Uint("OLLAMA_AGENT_SEARCH_FILES_DEFAULT_LIMIT", 25)
 )
 
 func Uint64(key string, defaultValue uint64) func() uint64 {

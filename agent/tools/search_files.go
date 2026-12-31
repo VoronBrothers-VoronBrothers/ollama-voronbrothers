@@ -11,6 +11,7 @@ import (
 
 	"github.com/ollama/ollama/agent"
 	"github.com/ollama/ollama/api"
+	"github.com/ollama/ollama/envconfig"
 )
 
 // SearchFiles — быстрый поиск текста внутри файлов с помощью ripgrep.
@@ -23,7 +24,7 @@ func (SearchFiles) Name() string { return "search_files" }
 func (SearchFiles) Description() string {
 	return "Fast text search across files using ripgrep. Returns matching lines with file paths and line numbers. " +
 		"Excellent for searching code (Go, Python, etc.), configs and documentation. " +
-		"Results are capped by limit (default 25) with a truncation notice; set files_only=true to get just the list of matching files."
+		"Results are capped by limit (default from OLLAMA_AGENT_SEARCH_FILES_DEFAULT_LIMIT, 25) with a truncation notice; set files_only=true to get just the list of matching files."
 }
 
 func (SearchFiles) Schema() api.ToolFunction {
@@ -42,7 +43,7 @@ func (SearchFiles) Schema() api.ToolFunction {
 	})
 	props.Set("limit", api.ToolProperty{
 		Type:        api.PropertyType{"integer"},
-		Description: "Maximum number of matching lines to return. Default 25.",
+		Description: "Maximum number of matching lines to return. Default from OLLAMA_AGENT_SEARCH_FILES_DEFAULT_LIMIT (25).",
 	})
 	props.Set("offset", api.ToolProperty{
 		Type:        api.PropertyType{"integer"},
@@ -72,7 +73,10 @@ func (SearchFiles) Execute(_ context.Context, _ agent.ToolContext, args map[stri
 	path, _ := args["path"].(string)
 	glob, _ := args["glob"].(string)
 
-	limit := defaultSearchLimit
+	limit := int(envconfig.SearchFilesDefaultLimit())
+	if limit <= 0 {
+		limit = 25
+	}
 	offset := 0
 	if v, ok, err := intReadArg(args, "limit"); err != nil {
 		return agent.ToolResult{Content: fmt.Sprintf("Error: %v", err)}, nil
@@ -97,8 +101,6 @@ type rgMatch struct {
 	lineNo int
 	text   string
 }
-
-const defaultSearchLimit = 25
 
 // maxCountPerFile caps per-file matches for rg; enough to get a reliable total
 // while keeping memory bounded.
