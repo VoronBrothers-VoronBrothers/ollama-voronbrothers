@@ -98,10 +98,12 @@ ollama stop; ollama tui lama 'контекст в /home/voron/.ollama/chats/123.
 ```json
 {"providers": [{"name": "proxyapi", "base_url": "https://api.proxyapi.ru/v1", "api_key": "sk-...",
   "models": ["deepseek/deepseek-v4.1-flash-1214", "perplexity/sonar", "qwen/qwen4-35b-a3b"],
-  "context_window": 131072, "context_windows": {"qwen/qwen4-35b-a3b": 1000000}}]}
+  "context_window": 131072, "context_windows": {"qwen/qwen4-35b-a3b": 1000000},
+  "vision_models": ["anthropic/claude-sonnet-4-5"]}]}
 ```
 
 - `name` — первый сегмент имени (`proxyapi/deepseek/...`), регистр не важен; `base_url` — OpenAI-совместимая база; `models` — `vendor/model` (видны в `/api/tags` и пикере `/model`); `context_window` — дефолт окна провайдера, `context_windows` — per-model (≤0 отбрасываются); `reasoning_style` — `"aitunnel"` (`{"reasoning":{"effort":"medium"}}`, дефолт) или `"openai"` (`{"reasoning_effort":"medium"}`). Ветка `tryParseExternalModel` в `server/providers.go`.
+- **Зрение (vision) у внешних моделей:** провайдеры не сообщают capability, поэтому она задаётся вручную: `"vision": true` (все модели провайдера) или `"vision_models": ["anthropic/claude-sonnet-4-5"]` (точечно). Тогда `Show` возвращает `capabilities: ["tools","vision"]` → агент сам регистрирует `view_image` (+ `screenshot`/`zoom`/`click`/pointer при `xdotool`), а картинки уходят в провайдера как OpenAI content parts — `{"type":"image_url","image_url":{"url":"data:image/png;base64,..."}}` (MIME по сигнатуре, `sniffImageMIME`). Без этих полей — поведение как раньше (только текст).
 - **Порядок поиска** (`providerConfigPaths()`): `$OLLAMA_PROVIDERS_CONFIG` — только он (без фолбэков); `$OLLAMA_HOME/providers.json` / `~/.ollama/providers.json`; `/etc/ollama/providers.json` — системный фолбэк. Демон — `User=ollama`, `EnvironmentFile=/etc/ollama/env` (drop-in'ы удалены); путь в `/home/<user>` требует ACL: `sudo setfacl -m u:ollama:x /home/voron`, `u:ollama:rx /home/voron/.ollama`, `u:ollama:r /home/voron/.ollama/providers.json`. Файл держим обычным (не симлинк), `600`/`640`.
 - **Per-model system prompts:** `~/.ollama/external_prompts/<provider>/<model_sanitized>.md` (`/` → `_`); нет файла → глобальный `external_system_prompt.md`. Каталоги создаются при первом запуске; стабильный prompt → prompt prefix caching у провайдера.
 - **Системный промпт внешних моделей:** только внешние; первый найденный — `$OLLAMA_EXTERNAL_SYSTEM_PROMPT`, затем `external_system_prompt.md` / `system_prompt.md` рядом с `providers.json` (каталог `externalPromptConfigDir()`). Правки подхватываются без рестарта (кэш по mtime + размеру). Попадает как первое `role: system` (не дублируется, если клиент прислал тот же; склеивается с чужим system); в `ShowResponse.System` — TUI показывает в `/system`; `/system off` отключает.

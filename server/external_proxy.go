@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -49,6 +50,28 @@ func externalProxyMiddleware() gin.HandlerFunc {
 	}
 }
 
+// sniffImageMIME определяет MIME картинки по сигнатуре её base64-данных.
+// Провайдеры (proxyapi) ждут data-URL вида data:image/png;base64,...
+func sniffImageMIME(b64 string) string {
+	// достаточно первых 32 base64-символов (= 24 байта) для сигнатуры формата
+	head := b64
+	if len(head) > 32 {
+		head = head[:32]
+	}
+	if i := strings.IndexAny(head, "="); i >= 0 {
+		head = head[:i]
+	}
+	raw, err := base64.StdEncoding.DecodeString(head)
+	if err != nil || len(raw) == 0 {
+		return "image/png"
+	}
+	switch ct := http.DetectContentType(raw); ct {
+	case "image/jpeg", "image/png", "image/webp", "image/gif":
+		return ct
+	}
+	return "image/png"
+}
+
 // openaiChatRequest is the minimal OpenAI chat/completions request structure.
 type openaiChatRequest struct {
 	Model       string          `json:"model"`
@@ -58,12 +81,12 @@ type openaiChatRequest struct {
 	MaxTokens   *int            `json:"max_tokens,omitempty"`
 	Temperature *float64        `json:"temperature,omitempty"`
 	// [voron] reasoning effort — AITUNNEL format: {"reasoning": {"effort": "..."}}
-	Reasoning map[string]any    `json:"reasoning,omitempty"`
+	Reasoning map[string]any `json:"reasoning,omitempty"`
 	// [voron] reasoning effort — OpenAI native format: reasoning_effort: "medium"
-	ReasoningEffort *string     `json:"reasoning_effort,omitempty"`
+	ReasoningEffort *string `json:"reasoning_effort,omitempty"`
 	// [voron] additional tuning parameters passed through as-is
-	TopK             *int      `json:"top_k,omitempty"`
-	MinP             *float64  `json:"min_p,omitempty"`
+	TopK              *int     `json:"top_k,omitempty"`
+	MinP              *float64 `json:"min_p,omitempty"`
 	RepetitionPenalty *float64 `json:"repetition_penalty,omitempty"`
 	// [voron] ask for the final usage chunk so cached_tokens can be logged
 	StreamOptions *struct {
@@ -89,10 +112,19 @@ type openaiInCall struct {
 
 type openaiMessage struct {
 	Role       string          `json:"role"`
-	Content    string          `json:"content"`
+	Content    any             `json:"content"`        // string, либо []openaiContentPart при наличии картинок
 	Name       string          `json:"name,omitempty"` // [voron] tool results (role=tool)
 	ToolCallID string          `json:"tool_call_id,omitempty"`
 	ToolCalls  []openaiOutCall `json:"tool_calls,omitempty"` // [voron] assistant tool calls
+}
+
+// [voron] content part для vision: текст или data-URL с base64-картинкой.
+type openaiContentPart struct {
+	Type     string `json:"type"`
+	Text     string `json:"text,omitempty"`
+	ImageURL *struct {
+		URL string `json:"url"`
+	} `json:"image_url,omitempty"`
 }
 
 type openaiOutCall struct {
@@ -358,6 +390,7 @@ func handleExternalChat(c *gin.Context, extRef *externalModelRef, body []byte) {
 type ollamaInMessage struct {
 	Role       string            `json:"role"`
 	Content    string            `json:"content"`
+	Images     []string          `json:"images,omitempty"` // [voron] base64 (api.ImageData маршалится в base64)
 	ToolName   string            `json:"tool_name,omitempty"`
 	ToolCallID string            `json:"tool_call_id,omitempty"`
 	ToolCalls  []ollamaInOutCall `json:"tool_calls,omitempty"`
@@ -396,6 +429,27 @@ func buildOpenAIRequest(extRef *externalModelRef, ollamaBody []byte) ([]byte, er
 
 	for _, m := range req.Messages {
 		out := openaiMessage{Role: m.Role, Content: m.Content}
+		// [voron] vision: картинки уходят как OpenAI content parts — data-URL
+		// с base64 (PNG по умолчанию: провайдеры принимают PNG/JPEG/WebP/GIF).
+		if len(m.Images) > 0 {
+			parts := make([]openaiContentPart, 0, len(m.Images)+1)
+			if m.Content != "" {
+				parts = append(parts, openaiContentPart{Type: "text", Text: m.Content})
+			}
+			for _, img := range m.Images {
+				if img == "" {
+					continue
+				}
+				p := openaiContentPart{Type: "image_url"}
+				p.ImageURL = &struct {
+					URL string `json:"url"`
+				}{URL: "data:" + sniffImageMIME(img) + ";base64," + img}
+				parts = append(parts, p)
+			}
+			if len(parts) > 0 {
+				out.Content = parts
+			}
+		}
 		if m.Role == "tool" {
 			out.ToolCallID = m.ToolCallID
 			out.Name = m.ToolName

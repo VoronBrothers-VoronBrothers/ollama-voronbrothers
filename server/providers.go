@@ -16,11 +16,11 @@ import (
 // Reasoning style values: "aitunnel" (default) sends {"reasoning":{"effort":...}},
 // "openai" sends reasoning_effort as a plain string.
 type ProviderConfig struct {
-	Name            string   `json:"name"`
-	BaseURL         string   `json:"base_url"`
-	APIKey          string   `json:"api_key"`
-	Models          []string `json:"models"`
-	ReasoningStyle  string   `json:"reasoning_style,omitempty"` // "aitunnel" (default) | "openai"
+	Name           string   `json:"name"`
+	BaseURL        string   `json:"base_url"`
+	APIKey         string   `json:"api_key"`
+	Models         []string `json:"models"`
+	ReasoningStyle string   `json:"reasoning_style,omitempty"` // "aitunnel" (default) | "openai"
 
 	// [voron] optional context window hints. External providers do not report
 	// a context window through a Show-like endpoint, so the TUI would fall back
@@ -28,6 +28,26 @@ type ProviderConfig struct {
 	// provider ("context_window") or per model ("context_windows": {model: N}).
 	ContextWindow  int            `json:"context_window,omitempty"`
 	ContextWindows map[string]int `json:"context_windows,omitempty"`
+
+	// [voron] vision capability hints. External providers do not report
+	// capabilities, so the TUI never registers view_image/screenshot/zoom/click
+	// for them. Set "vision": true for the whole provider, or list individual
+	// models in "vision_models".
+	Vision       bool     `json:"vision,omitempty"`
+	VisionModels []string `json:"vision_models,omitempty"`
+}
+
+// SupportsVision reports whether modelID of this provider accepts images.
+func (p *ProviderConfig) SupportsVision(modelID string) bool {
+	if p == nil {
+		return false
+	}
+	for _, m := range p.VisionModels {
+		if strings.EqualFold(strings.TrimSpace(m), modelID) {
+			return true
+		}
+	}
+	return p.Vision
 }
 
 // ContextWindowFor returns the configured context window for modelID, falling

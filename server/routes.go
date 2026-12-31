@@ -1840,9 +1840,15 @@ func (s *Server) ShowHandler(c *gin.Context) {
 	// Show directly with a remote host, so the TUI doesn't treat them as
 	// missing local models and offer to "pull" them from a registry.
 	if ext, ok := tryParseExternalModel(requestedModel); ok {
+		// [voron] function calling через прокси + vision, если провайдер
+		// разрешил модель в providers.json ("vision"/"vision_models")
+		caps := []model.Capability{model.CapabilityTools}
+		if ext.Provider.SupportsVision(ext.ModelID) {
+			caps = append(caps, model.CapabilityVision)
+		}
 		c.JSON(http.StatusOK, api.ShowResponse{
 			RemoteHost:   ext.Provider.BaseURL,
-			Capabilities: []model.Capability{model.CapabilityTools}, // [voron] function calling через прокси
+			Capabilities: caps,
 			Details: api.ModelDetails{
 				Family:        "external",
 				ParameterSize: "external",

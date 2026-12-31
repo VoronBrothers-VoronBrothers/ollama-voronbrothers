@@ -145,6 +145,24 @@ func externalSystemPrompt() string {
 	return ""
 }
 
+// messageText extracts the plain-text part of an openaiMessage content field,
+// which is either a string or a list of content parts (vision).
+func messageText(content any) string {
+	switch v := content.(type) {
+	case string:
+		return v
+	case []openaiContentPart:
+		var sb strings.Builder
+		for _, p := range v {
+			if p.Type == "text" {
+				sb.WriteString(p.Text)
+			}
+		}
+		return sb.String()
+	}
+	return ""
+}
+
 // prependExternalSystemPrompt inserts the universal prompt into an outgoing
 // OpenAI message list. When the caller already sent a system message that
 // contains the prompt (the TUI does, via ShowResponse.System) nothing is
@@ -156,12 +174,12 @@ func prependExternalSystemPrompt(messages []openaiMessage, prompt string) []open
 	}
 
 	if len(messages) > 0 && messages[0].Role == "system" {
-		if strings.Contains(messages[0].Content, prompt) {
+		if text := messageText(messages[0].Content); strings.Contains(text, prompt) {
 			return messages
 		}
 		merged := make([]openaiMessage, 0, len(messages))
 		first := messages[0]
-		first.Content = prompt + "\n\n" + strings.TrimSpace(first.Content)
+		first.Content = prompt + "\n\n" + strings.TrimSpace(messageText(first.Content))
 		merged = append(merged, first)
 		return append(merged, messages[1:]...)
 	}
