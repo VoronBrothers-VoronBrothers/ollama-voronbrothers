@@ -4,551 +4,163 @@
   <img src="docs/ollama-logo.svg" alt="ollama llama logo" width="120"/>
 </p>
 
-Форк Ollama с кастомными функциями для tmux-оркестрации. База — upstream `v0.34.0 ` где произошло разделение философии оллама.
-Текущая версия форка: `0.40.23-voron-<дата>` (upstream-база `v0.40.23`, merge upstream `main` от 2026-12-17 (tip `9b5190cc4`: 31 коммит, qwen tool-call parsers без tools -> content, openai responses tool-name resolution, anthropic max_tokens на tool turns); предыдущий merge 2026-12-12 — `1d3e7b7cc`: Qwen4/inkling2 batched DFlash2 serving, mlx disk-cache expiry, incomplete-stream reporting в api/app, bench: concurrent chat benchmarking, docs Teams/Audio).
-Мы подхватываем новые фичи из новых версий оллама, держим руку на пульсе.
-Наша цель - многочасовая эффективная работа клиентов с полным доступом к системе, чтобы агент чувствовал себя в системе как у себя дома (все риски на пользователе или ограничивайте доступ через shift + tab).
+Форк Ollama для многочасовой агентной работы в tmux: агент с полным доступом к системе (риски на пользователе; ограничение доступа — `Shift+Tab`).
 
-> **Сборка и установка.** Форк собирается из исходников, бинарники с ollama.com его не включают.
-> Сборка всегда всех трёх бинарников (`ollama`, `lama`, `bee`) — скриптом **[`scripts/voron-build.sh`](scripts/voron-build.sh)**:
-> сам определяет версию `<upstream>-voron-<DDMMYYYY>`, ставит `-tags sqlite_fts5` и ldflags,
-> делает бэкапы и атомарную подмену (`sudo mv`, не `cp`).
-> Правила версионирования, systemd drop-in'ы и ручной вариант — в [VORON-RUNBOOK.md](VORON-RUNBOOK.md).
+**Версия:** `0.40.26-voron-31122026` (upstream-база `v0.40.26`; `v0.41.0-rc1` — тег, не база). Мерджи upstream: 2026-12-17 — v0.40.23 (qwen tool-call parsers, openai/anthropic tool-name resolution); форк хранит soft-fail **всегда** для битых qwen tool-call — см. `VORON-RUNBOOK.md §2.5`.
+
+> **Сборка и установка.** Бинарники с ollama.com форк не включает. Сборка — **всегда всех трёх** (`ollama`, `lama`, `bee`) скриптом [`scripts/voron-build.sh`](scripts/voron-build.sh): сам определяет версию `<upstream>-voron-<DDMMYYYY>`, `-tags sqlite_fts5`, ldflags, бэкапы, атомарная подмена (`mv`, не `cp`). Версионирование и ручной вариант — в [VORON-RUNBOOK.md](VORON-RUNBOOK.md).
 >
-> ⚠️ Это сборка **Go-бинарников** (`ollama`/`lama`/`bee`). Каталог с готовой сборкой
-> **llama.cpp** (`.so` + `llama-server`) переключается отдельно, без пересборки Go —
-> через env var [`OLLAMA_WHERE_IS_MY_LLAMA_CPP`](VORON-RUNBOOK.md) (см. VORON-RUNBOOK §8):
-> значение пишется в `/etc/ollama/env`, каталог должен быть читаем юзером `ollama`.
+> ⚠️ Это сборка **Go-бинарников**. Сборка **llama.cpp** (`.so` + `llama-server`) переключается отдельно, без пересборки Go — через `OLLAMA_WHERE_IS_MY_LLAMA_CPP` (см. RUNBOOK §7): сейчас `~/.ollama/llama-b13792` (активна в `~/.ollama/env`), каталог должен быть читаем юзером `ollama`.
 
 ### Поведение по умолчанию
 
-- **Низкий effort размышлений** — если уровень thinking не задан явно, TUI использует `medium` (при medium пустой промт по стандарту llama.cpp ничего не придумали). Уровни: auto / on / off / low / medium / high / max (`/think`). Постоянный уровень на все сессии — `/think-forever <level>`.
-- **Полный доступ к инструментам по умолчанию** — модель исполняет инструменты без подтверждения («full access»); переключение на режим проверки — `Shift+Tab`.
-- **Очередь промптов** — можно слать несколько сообщений подряд во время генерации; они выстраиваются в очередь (`queued (N)`) и обрабатываются по одному.
+- **Thinking:** если уровень не задан явно — `medium`. Уровни: `auto / on / off / low / medium / high / max` (`/think`); постоянный — `/think-forever <level>`.
+- **Полный доступ к инструментам** по умолчанию (без подтверждений); режим проверки — `Shift+Tab`.
+- **Очередь промптов:** сообщения подряд во время генерации — `queued (N)`, обрабатываются по одному.
 
 ### Авто-создание при первом запуске сервера
 
-При старте `ollama serve` автоматически создаются (только если ещё не существуют, никогда не перезаписывают):
+Только если не существует, никогда не перезаписывают: `~/.ollama/env` (справочник, все закомментированы), `providers.json` (шаблон, `YOUR_API_KEY_HERE`), `external_system_prompt.md` (EN), `chats/`, `knowledge/`, `agent/` (`rc.sh` + `history`, при первом `bash`), `subagent/` (`rc.sh` + `history` + `chats_subagent/`, при первом `bee`), `external_prompts/<provider>/<model>.md` + `README.md`.
 
-| Путь | Содержимое |
-|------|------------|
-| `~/.ollama/env` | Полный справочник переменных окружения — все закомментированы |
-| `~/.ollama/providers.json` | Шаблон внешнего провайдера (заменить `YOUR_API_KEY_HERE`) |
-| `~/.ollama/external_system_prompt.md` | Короткий универсальный системный промпт (EN) |
-| `~/.ollama/chats/` | Пустая папка для `/save` |
-| `~/.ollama/knowledge/` | Пустая папка для RAG-документов |
-| `~/.ollama/agent/` | Личный профиль агента: `rc.sh` + `history` (создаётся при первом `bash`, см. ниже) |
-| `~/.ollama/subagent/` | Профиль субагентов: общий `rc.sh` + `history` + `chats_subagent/` (создаётся при первом `bee`, см. ниже) |
-| `~/.ollama/external_prompts/` | Per-model system prompts внешних моделей: `<provider>/<model>.md` + `README.md` (создаётся при первом старте сервера) |
+### CLI: `run` устарел → `chat`
 
-### Команды CLI: `run` устарел → `chat`
-
-- **`ollama run …`** — депрекация: печатает «вызов устарел» и не стартует чат (сервер не нужен).
-- **`ollama chat MODEL [PROMPT]`** — обычный чат без доступа к системе, но с функциями. Основан на оригинальной логике v0.34 (без кастомного буфера фоновых сообщений). Те же флаги, что раньше у `run`: `--think`, `--format`, `--insecure`, `--keepalive`, `--runner` и др.
-- **One-shot (pipe)**: `echo "question" | ollama chat MODEL` — одноразовый запрос без TUI и памяти. Для proxy-моделей (`proxyapi/...`) автоматически используется `/api/chat` (а не `/api/generate`). Пример: `echo "2+2?" | ollama chat proxyapi/perplexity/sonar`
-- В интерактиве `chat` работает `/add <пути...>` — прикрепить текстовые файлы (`.txt`/`.md`/`.py`/`.json`/`.jsonl`/`.yaml`/`.sh`/…) или **PDF с копируемым текстом** (извлечение через `pdftotext`, нужен `poppler-utils`) или папки (только верхний уровень); полное содержимое вставляется в контекст при отправке. Изображения не через `/add` — путь вставь текстом для vision-моделей.
+- `ollama run …` — депрекация: печатает «вызов устарел», чат не стартует.
+- `ollama chat MODEL [PROMPT]` — чат без доступа к системе; флаги `run` (`--think`, `--format`, `--insecure`, `--keepalive`, `--runner` и др.). One-shot: `echo "2+2?" | ollama chat proxyapi/perplexity/sonar` (proxy-модели — через `/api/chat`).
+- `/add <пути...>` — текстовые файлы и **PDF с копируемым текстом** (`pdftotext`, нужен `poppler-utils`) или папки (верхний уровень). Изображения — только путём текстом для vision-моделей.
 
 ### Быстрый запуск TUI: `lama`
 
-Отдельный бинарник для мгновенного запуска полноценного TUI (bubbletea) без приветственного меню:
-
-```bash
-lama              # → TUI с моделью из LAMA_MODEL
-lama llama3       # → TUI с моделью "llama3"
-```
-
-Модель TUI задаётся обязательной переменной `LAMA_MODEL` (встроенного дефолта нет;
-приоритет: ~/.ollama/env > process env > /etc/ollama/env). Внутренне вызывает `cmd.LaunchModelTUI`, минуя welcome/menu.
-
-**Собирается и ставится только вместе с остальными** — тем же `scripts/voron-build.sh`
-(отдельная сборка lama быстро устаревает; прецедент 08.11: PDF в `/add` был только в одном бинарнике).
-Вручную (только для отладки): `go build -tags sqlite_fts5 -ldflags "-X github.com/ollama/ollama/version.Version=..." -o lama ./lama/`
+Отдельный бинарник для мгновенного TUI без приветственного меню: `lama` (модель из `LAMA_MODEL`) / `lama llama3` (аргумент). `LAMA_MODEL` **обязательна** (встроенного дефолта нет; приоритет `~/.ollama/env` > process env > `/etc/ollama/env`). Собирается только вместе с остальными — `scripts/voron-build.sh` (отдельный билд быстро устаревает, прецедент 08.11).
 
 ### TUI через CLI: `ollama tui`
 
-Запуск полноценного agent-TUI (bubbletea + инструменты) прямо из `ollama` без отдельного бинарника.
-Модель указывается явно в аргументе (в отличие от `lama`, где она берётся из env).
-Спроектирован для **оркестрации**: встраивается в пайплайны, tmux-скрипты, цепочки команд.
+Полноценный agent-TUI (bubbletea + инструменты) из `ollama`; модель — явно в аргументе. Для пайплайнов/tmux:
 
 ```bash
-ollama tui                          # подсказка + exit 0 (без интерактивного меню)
-ollama tui lama                     # → TUI с моделью "lama"
-ollama tui bread                    # model not found → stderr + exit 1
-ollama tui lama 'продолжи работать'   # → TUI стартует, промпт авто-отправляется через ~1с
-```
-
-Pipeline-пример:
-```bash
-ollama stop; ollama tui lama 'ты продолжаешь задачу, контекст в /home/voron/.ollama/chats/123.json'
+ollama tui lama 'продолжи работу'   # промпт авто-отправляется через ~1с
+ollama tui bread                   # model not found → stderr + exit 1
+ollama stop; ollama tui lama 'контекст в /home/voron/.ollama/chats/123.json'
 ```
 
 ### Управляющие команды: `stop`, `ps`
 
-| Команда | Действие |
-|---------|----------|
-| `ollama stop` / `ollama stop all` | Выгружает **все** модели из памяти |
-| `ollama stop 1` | Выгружает модель под номером 1 в списке `ps` |
-| `ollama stop <name>` | Выгружает модель по имени (как раньше) |
-| `ollama ps` | Список запущенных моделей **с порядковым номером** (`#`) |
+`ollama stop` / `stop all` — выгрузить все модели; `stop 1` — по номеру из `ps`; `stop <name>` — по имени. `ollama ps` — список с порядковым номером (`#`).
 
-### Инструменты агента по умолчанию
+### Инструменты агента
 
-`bash`, `bash_long`, `read`, `edit`, `write`, `new_context`, `alarm`, `hibernate`; для мультимодальных моделей — `view_image`, `screenshot`, `zoom`, `click`, `windows`, `focus_window`, `hover`, `type`, `key`, `scroll`, `drag`, а для моделей с capability `video` — `view_video`.
-Всегда: `knowledge_search` (RAG) и `search_files` (rg по файлам). Опционально: `skill` (если есть каталог скиллов), `web_search` / `web_fetch`, MCP-серверы и `delegate`.
-Отключение через переменные окружения, напр. `OLLAMA_AGENT_DISABLE_SHELL`, `OLLAMA_AGENT_DISABLE_WEBSEARCH`,
-`OLLAMA_AGENT_DISABLE_DELEGATE`, `OLLAMA_AGENT_DISABLE_NEW_CONTEXT`; а инструменты `alarm` и `hibernate` управляются переменными `OLLAMA_AGENT_TOOL_ALARM` и `OLLAMA_AGENT_TOOL_HIBERNATE` (`1`=вкл, `0`=выкл).
+По умолчанию: `bash`, `bash_long`, `read`, `edit`, `write`, `new_context`, `alarm`, `hibernate`; мультимодальным — `view_image`, `screenshot`, `zoom`, `click`, `windows`, `focus_window`, `hover`, `type`, `key`, `scroll`, `drag`, а с capability `video` — `view_video`. Всегда: `knowledge_search` (RAG), `search_files` (rg; гейт `OLLAMA_AGENT_TOOL_SEARCH_FILES`, дефолтный `limit` — `OLLAMA_AGENT_SEARCH_FILES_DEFAULT_LIMIT=25`). Опционально: `skill`, `web_search` / `web_fetch`, MCP, `delegate`. Отключение: `OLLAMA_AGENT_DISABLE_SHELL`, `…_DISABLE_WEBSEARCH`, `…_DISABLE_DELEGATE`, `…_DISABLE_NEW_CONTEXT`; `alarm`/`hibernate` — `OLLAMA_AGENT_TOOL_ALARM` / `…_TOOL_HIBERNATE` (`1`=вкл, `0`=выкл, дефолт вкл).
 
-**`view_video` — видео-зрение (Glimmer 1.5 video)**: для моделей с capability `video` (vision projector + `ffmpeg` в PATH) инструмент записывает короткий ролик экрана через `ffmpeg x11grab` (X11/KDE Plasma) по умолчанию 2 с @ 5 fps (downscale до 1280 px, libx264/mp4) или принимает путь к существующему файлу (`mp4`/`webm`/`avi`) — и прикрепляет его как реальный `input_video` в llama.cpp mtmd (`--video-fps` на сервере, resampling на стороне сервера). В контексте остаётся только последний ролик (старшие обрезаются при pruning сессии). Вкл/выкл — `OLLAMA_AGENT_TOOL_VIEW_VIDEO` (дефолт вкл; для не-видео моделей инструмент скрыт), fps — `OLLAMA_AGENT_VIDEO_FPS` (5), длительность записи — `OLLAMA_AGENT_VIDEO_DURATION_SEC` (2).
+**`view_video`** (capability `video`, `ffmpeg` в PATH): запись экрана `ffmpeg x11grab` (по умолчанию 2 с @ 5 fps) или файл (`mp4`/`webm`/`avi`) как реальный `input_video` в llama.cpp mtmd (`--video-fps`, resampling на сервере). В контексте — только последний ролик. Гейт `OLLAMA_AGENT_TOOL_VIEW_VIDEO` (дефолт вкл; для не-видео моделей скрыт); `OLLAMA_AGENT_VIDEO_FPS=5`, `OLLAMA_AGENT_VIDEO_DURATION_SEC=2`.
 
-**Image flood guard**: картинки от `view_image` не копятся в истории навсегеда — изображения остаются только у последних N img-сообщений (по умолчанию N=8), старые заменяются текстовым маркером `[image removed from history]` (сами файлы на диске — модель может пересмотреть через `view_image`). Это ограничивает объём vision-данных на каждый ход и не даёт llama.cpp mtmd перекодировать десятки исторических картинок при cache miss (многоминутные зависания, инцидент 2026-12-09). Настройка: `OLLAMA_AGENT_MAX_HISTORY_IMAGES` (число; `0` — полностью отключить очистку; см. TUI → Service → Effective env vars, группа TUI / AGENT).
+**Image flood guard:** `view_image` — только у последних N img-сообщений (дефолт 8, `0`=выкл); старые → `[image removed from history]` (файлы на диске остаются, пересмотр через `view_image`). `OLLAMA_AGENT_MAX_HISTORY_IMAGES` (сейчас 500 в `~/.ollama/env`).
 
-**Автономная работа несколько часов/дней** (инцидент 2026-12-10): три клиентских механизма, чтобы длинный агентский забег не умирал на одной зависшей модели:
-- **Stall watchdog + retry**: если streaming-запрос к `/api/chat` молчит дольше `OLLAMA_AGENT_STALL_TIMEOUT_SEC` секунд (по умолчанию 600), запрос отменяется и повторяется до `OLLAMA_AGENT_STALL_RETRIES` раз (по умолчанию 2) — но только пока не получен ни один чанк; пользовательская отмена (TUI/shutdown) никогда не ретраится. Это переживает серверные 5xx после долгого prompt eval и зависшие соединения.
-- **Image-token charge в оценке компакции**: планировщик компакции раньше игнорировал картинки совсем, поэтому оценка «~57k текста» скрывала реальный промпт «~104k» и авто-компакция срабатывала слишком поздно для многоминутных re-encode зависаний. Каждое изображение в истории теперь считается как фиксированное число vision-токенов `OLLAMA_AGENT_EST_IMAGE_TOKENS` (по умолчанию 512); preflight/post-compaction проверки бюджета остаются TEXT-only, чтобы сырые байты картинок не раздували ошибку «prompt too large».
-- **Downscale во вложении view_image**: скриншоты больше `OLLAMA_AGENT_VIEW_IMAGE_MAX_DIM` пикселей по длинной стороне (по умолчанию 1568) уменьшаются и перекодируются в JPEG q85, если это их уменьшает; ограничивает число vision-токенов и время кодирования mtmd на больших скриншотах. `0` — оригинальное разрешение. Per-call override: `preserve=true` или `max_dim` (результат сообщает исходный/представленный размер и точный scale).
+**Длинные забеги** (инцидент 2026-12-10): stall watchdog + retry (`OLLAMA_AGENT_STALL_TIMEOUT_SEC=600`, `OLLAMA_AGENT_STALL_RETRIES=2` — только пока не получен ни один чанк; отмена юзера/TUI не ретраится); image-token charge `OLLAMA_AGENT_EST_IMAGE_TOKENS=512` в оценке компакции (preflight/post — только текст); downscale `view_image` до `OLLAMA_AGENT_VIEW_IMAGE_MAX_DIM=1568` (JPEG q85; `0`=оригинал; per-call `preserve=true`/`max_dim`).
 
-**Точные клики (`screenshot` / `zoom` / `click`)**: модель даёт только нормализованные координаты `x_norm/y_norm` (0..1); инструмент сам пересчитывает их в пиксели экрана по `xdotool getdisplaygeometry`, поэтому downscale скриншота не вызывает систематических промахов. `screenshot` — PNG экрана через `ffmpeg x11grab` (cap `OLLAMA_AGENT_SCREENSHOT_MAX_DIM`, по умолчанию 1920 = native); `zoom` — свежий crop региона в native разрешении (upscale 1–4, cap `OLLAMA_AGENT_ZOOM_MAX_DIM`); `click` — `xdotool mousemove` + `click`, требует одобрения (scope — точные координаты + кнопка), фокусирует окно под точкой (`OLLAMA_AGENT_CLICK_FOCUS_FIRST`), после клика прикрепляет свежий скриншот для проверки (`OLLAMA_AGENT_CLICK_VERIFY`, settle `OLLAMA_AGENT_CLICK_SETTLE_MS`, по умолчанию 400 мс). **Pointer-инструменты** (`windows`, `focus_window`, `hover`, `type`, `key`, `scroll`, `drag`, гейт `OLLAMA_AGENT_TOOL_POINTER`) дают обратную связь: список окон, фокус, hover-превью (tooltip/меню до клика, settle `OLLAMA_AGENT_HOVER_SETTLE_MS`), ввод, хоткеи, прокрутка, drag. Регистрируются только для vision/video-моделей с `xdotool`/`wmctrl` в PATH. **Workflow безошибочного клика**: `windows` → `focus_window` → `screenshot` → `zoom` (если элемент мелкий) → `hover` (проверить tooltip/меню) → `click` → проверка по verify-скриншоту; при отсутствии реакции — повторный `zoom` + `click`. «Никогда не промахиваться» не гарантировано на 100%: vision-модель может локализовать элемент неточно — `zoom`, `hover` и проверка после клика уменьшают ошибку.
+**Точные клики:** модель — только нормализованные `x_norm/y_norm` (0..1); инструмент пересчитывает в пиксели по `xdotool getdisplaygeometry`. `screenshot` — PNG через `ffmpeg x11grab` (`OLLAMA_AGENT_SCREENSHOT_MAX_DIM=1920`); `zoom` — свежий native crop (upscale 1–4, cap `OLLAMA_AGENT_ZOOM_MAX_DIM=1920`); `click` — `xdotool mousemove`+`click` с одобрением, фокус окна (`OLLAMA_AGENT_CLICK_FOCUS_FIRST`), verify-скриншот (`OLLAMA_AGENT_CLICK_VERIFY`, settle `OLLAMA_AGENT_CLICK_SETTLE_MS=400`). Pointer-инструменты (`windows`/`focus_window`/`hover`/`type`/`key`/`scroll`/`drag`, гейт `OLLAMA_AGENT_TOOL_POINTER`) — только vision/video-модели с `xdotool`/`wmctrl`. Workflow: `windows` → `focus_window` → `screenshot` → `zoom` → `hover` → `click` → проверка. Точность на 100% не гарантирована — vision-модель может локализовать неточно.
 
-Все три переменные зарегистрированы в `envconfig/registry.go` (видны в TUI → Service → Effective env vars, группа TUI / AGENT) и имеют активные копии в `~/.ollama/env` + commented-reference в `/etc/ollama/env`; см. VORON-RUNBOOK.md §6.
+`edit` устойчив к пробельным расхождениям: если `old_text` не найден точно, но ближайшее место (≥90% Similarity) отличается только отступами в конце строк — правка применяется автоматически; неоднозначные варианты отклоняются.
 
-Инструмент `edit` устойчив к пробельным расхождениям: если `old_text` не найден точно, но ближайшее место (≥90% Similarity) отличается только отступами в конце строк — правка применяется автоматически; неоднозначные варианты отклоняются с предложением точного совпадения.
+### `new_context` — самосброс контекста моделью
 
-#### `new_context` — самосброс контекста моделью
+`new_context(message)` очищает историю диалога и сразу отправляет указанное сообщение как первое нового контекста; текущий прогон завершается, оставшиеся вызовы из батча не выполняются. Выключение: `OLLAMA_AGENT_DISABLE_NEW_CONTEXT=1`. **Предупреждение перед компакцией:** за ~8k токенов до порога (один раз на эпизод) модели вставляется user-сообщение — сохранить нужное на диск и вызвать `new_context` или дождаться компакции; без инструмента — укороченный вариант. Выключение: `OLLAMA_AGENT_COMPACT_NEW_CONTEXT_HINT=0`.
 
-Модель сама завершает текущую задачу и начинает следующую с чистого контекста,
-не теряя сессию: инструмент `new_context(message)` очищает всю историю диалога
-(аналог `/new`) и сразу же отправляет в эту же сессию указанное сообщение как
-первое сообщение нового контекста. Текущий прогон на этом завершается, оставшиеся
-вызовы инструментов из того же батча не выполняются.
+### `alarm` — будильник
 
-- Зачем: каждая новая задача стартует с пустого контекста — нет переноса истории
-  и токенов предыдущей задачи, не нужен ручной `/new` после каждой задачи.
-- Параметр `message` — сообщение самому себе (что делать дальше), обязательно.
-- Выключение: `OLLAMA_AGENT_DISABLE_NEW_CONTEXT=1` (см. TUI → Service → Effective env vars).
-- **Предупреждение перед компакцией** (вместо старой «подсказки в уведомлениях»):
-  когда промпт пересекает порог компакции минус запас (~8k токенов), модели в основной
-  диалог вставляется user-сообщение (один раз на эпизод): контекст скоро будет сжат
-  «чистой» моделью-суммаризатором, которая может не знать, что важно; модель может
-  сохранить нужное на диск и вызвать `new_context` — либо проигнорировать и дождаться
-  принудительной компакции по адаптивным порогам. Лаг «сообщение → компакция» гарантирован
-  запасом токенов: модель успевает сделать несколько ходов. Если `new_context` недоступен,
-  приходит укороченный вариант без предложения инструмента. Выключение: `OLLAMA_AGENT_COMPACT_NEW_CONTEXT_HINT=0`.
+`alarm(message, delay_minutes)`: сообщение себе + задержка; прогон завершается, таймер живёт на стороне TUI; через N минут сообщение возвращается как новое user-message. Безопасная доставка: занят агент → откладывание на 2 с, повтор до освобождения. `OLLAMA_AGENT_TOOL_ALARM` (`1`=вкл, `0`=выкл).
 
-#### `alarm` — будильник: отложенное сообщение самому себе
+### `hibernate` — гибернация
 
-Модель сама планирует «будильник»: пишет сообщение и интервал, заканчивает работу
-(стоп-токен) и останавливается. Через N минут/часов TUI доставляет это же сообщение
-модели обратно как новое user-message — модель продолжает работу с него. Никакого sleep в
-модели не требуется: прогон завершается, таймер живёт на стороне TUI.
+`hibernate(wake_note, wake_after_minutes, wake_in_tmux?)`: снапшот в `~/.ollama/hibernate/<id>.json`, демон выгружает раннер (`[hibernated]` в `ollama ps`), detached-watcher (setsid — переживает смерть TUI) перезапускает `ollama tui <модель> "<распарсенная заметка>"` в tmux-сессии `hibernate-<ГГГГ-ММ-ДД-ЧЧ-ММ-МКС>` (если `wake_in_tmux=true`, иначе фон). Отмена: `ollama hibernate-cancel [ID|all]`. Снапшоты потребляются при пробуждении; TTL-свип 7 дней. `wake_after_minutes`: >0 — ждать; `0` — ASAP; <0 — без автовозбуждения. `OLLAMA_AGENT_TOOL_HIBERNATE`.
 
-- Зачем: ждать внешнее событие (build, скачивание, фоновая задача) без блокировки контекста
-  и расхода токенов в ожидании — модель просто ложится спать и просыпается по будильнику.
-- `alarm(message, delay_minutes)` — сообщение себе + задержка в минутах; оба параметра обязательны.
-- Безопасная доставка: если к моменту срабатывания модель занята (идёт прогон), TUI откладывает
-  доставку на 2 с и повторяет, пока агент не станет свободен (тот же паттерн, что у `/heartbeat`/`ping-pong`).
-- Управление: `OLLAMA_AGENT_TOOL_ALARM=1` — вкл (дефолт), `OLLAMA_AGENT_TOOL_ALARM=0` — выкл (см. TUI → Service → Effective env vars; группа TUI / AGENT).
+### Личная shell-профиль агента
 
-#### `hibernate` — гибернация: освободить VRAM/RAM и проснуться позже
+`bash` / `bash_long` по умолчанию — в личном профиле: `~/.ollama/agent/rc.sh` (sourc-ится перед каждой командой) + `~/.ollama/agent/history` (append-only, `[YYYY-MM-DD HH:MM] <команда>`; многострочные схлопываются). **Alias promotion:** `alias` из `rc.sh` конвертируются в одноимённые функции (alias не раскрывается в `bash -c`); имена с дефисами пропускаются. Выключение: `OLLAMA_BASH_PERSONAL=off|no|0|false`.
 
-Модель сама «засыпает», чтобы другое процесс-потребитель получил видеопамять и ОЗУ:
-инструмент `hibernate(wake_note, wake_after_minutes, wake_in_tmux?)` пишет снапшот-заметку
-в `~/.ollama/hibernate/<id>.json` (путь выбирает инструмент, модель о путях не думает),
-просит демон выгрузить её раннер (`ollama ps` показывает `[hibernated]`), запускает
-**detached-watcher** (setsid — переживает смерть TUI) и завершает прогон: TUI печатает
-итог и выходит — программный аналог двойного ctrl+d. Через заданное время watcher
-перезапускает `ollama tui <модель> "<распарсенная заметка>"` — в tmux-сессии
-`hibernate-<ГГГГ-ММ-ДД-ЧЧ-ММ-МКС>` (если tmux доступен и `wake_in_tmux=true`), иначе в фоне.
-Новая сессия получает **распарсенный файл сна как первое сообщение** — читать файлы не надо.
+### Под-агенты: `delegate` + `bee`
 
-- В tmux бинарник запускается в argv-форме (`tmux new-session … -- "$EXE" tui "$MODEL" "$PROMPT"`).
-  Вариант с одной строкой (`tmux new-session '<команда>'`) tmux прогоняет через свой `sh -c`,
-  где переменных watcher'а нет → панель умирала сразу («вторая часть не поднимается»).
-- Диагностика: watcher пишет свой прогресс в `~/.ollama/hibernate/<id>.log` (и при запуске в tmux,
-  и при фоновом) — туда же идут stderr `tmux new-session` и текст упавшей сессии.
-  Если пробуждение не пришло — сначала смотреть этот лог.
+`delegate` запускает под-агентов как живые tmux-сессии (бинарник `bee`): `spawn`, `list`, `status`, `models`, `output`, `stop`, `feed`, `pause`/`resume`.
 
-- Зачем: другое процесс-потребитель должен получить GPU/RAM; модель не должна висеть в памяти часами.
-- `wake_note` — обязательная заметка себе: состояние задачи, план, пути. Именно она прилетит тебе при пробуждении.
-- `wake_after_minutes`: положительное = ждать N минут; `0` = проснуться как можно скорее; отрицательное = без автовозбуждения (запустишь вручную).
-- `wake_in_tmux` (по умолчанию true): tmux-сессия `hibernate-<timestamp>` создаётся **сразу при вызове** инструмента —
-  в ней крутится экран ожидания (модель, время пробуждения, заметка сна, обратный отсчёт). Подключаешься
-  `tmux attach -t hibernate-<id>` и просто ждёшь. В момент пробуждения watcher делает `tmux respawn-pane -k`,
-  и на месте отсчёта поднимается TUI с заметкой первым сообщением — сессия не пересоздаётся. Несколько агентов могут гибернировать одновременно — имена уникальны (timestamp+микросекунды).
-- Время везде в формате `ГГГГ-ММ-ДД ЧЧ:ММ:СС` (и при вызове инструмента, и в заметке пробуждения — с реальным временем пробуждения).
-- `ollama ps`: `[hibernated]` — модель, вызвавшая инструмент (пока раннер ещё жив); `[awoke:<id>]` — модель, поднятая из гибернации. Две строки с `[awoke:...]` одновременно = гонка/баг.
-- Перезапуск после сна подхватывает **тот же бинарник**, что усыпил модель: `ollama tui MODEL PROMPT`
-  или `lama MODEL PROMPT` (у `lama` нет подкоманды `tui`). `lama MODEL [PROMPT...]` теперь принимает
-  стартовое сообщение, поэтому заметка сна доставляется и в `lama`.
-- Отмена: `ollama hibernate-cancel [ID|all]` (удаляет снапшот; watcher проверит и пропустит запуск). Без аргументов — список ожидающих снов.
-- Файлы не плодятся: снапшот потребляется (и удаляется) при пробуждении, watcher удаляет свой скрипт, TTL-свип 7 дней чистит снапшоты/скрипты/логи при старте TUI и при каждом вызове инструмента.
-- Управление: `OLLAMA_AGENT_TOOL_HIBERNATE=1` — вкл (дефолт), `=0` — выкл (см. TUI → Service → Effective env vars; группа TUI / AGENT).
+- **Мозг** — аргумент `model` в spawn; единый источник `envconfig.BeeBrain()` (обязательная `BEE_AGENT_MODEL`, fallback'а нет), отдельно от `LAMA_MODEL`. Guard: модель ни в providers, ни локально → явная ошибка.
+- **Инструменты:** `run_command` (персистентный bash, `timeout` 60–900, дефолт 120; прогресс каждые 10 с, префикс `[Time: … | Duration: …]`), `read`/`write`/`edit` — прямые file-инструменты. Бюджет: 300 tool-loop итераций на запрос.
+- **Автосохранение:** `bee` пишет JSON-снапшоты ПОЛНОЙ сессии в `~/.ollama/subagent/chats_subagent/<ts>-delegate.json` — каждые 10 tool calls, на DONE и при выходе (все аргументы + результат до 8 KB, поправки супервизора, финальный ответ).
+- **Статус — всегда явный** (state-файл `/tmp/bee-state/<session>.json`, heartbeat 5 с): `▶ WORKING` / `✅ FINISHED` / `🛑 STALLED` / `💀 DEAD` / `❌ FAILED` / `⛔ STOPPED` / `⏸ PAUSED` / `⚠️ ORPHANED` / `👻 GHOST`. `output` — `⏳ AGENT IS STILL WORKING` / `✅ AGENT HAS FINISHED` / `❌ AGENT IS NOT RUNNING`.
+- **Почему раньше «вылетали»:** `kill 0` на таймауте убивал process group вместе с `bee` (теперь шелл — в собственной группе, `Setpgid`); самоубийственные команды (`tmux kill-server`, `killall tmux`, `pkill -f tmux`, `kill 0`) отклоняются (`bee/guard.go`).
+- **Ghost sweep и session-wide stop:** setsid-мозг переживает смерть tmux — источник истины — `/proc/<pid>/environ` (`BEE_STATE`/`BEE_SESSION`), `findGhosts()` находит живые мозги и adopt'ит в реестр (`ORPHANED`/`GHOST`), `stop` снимает дерево процессов до убийства сессии и бьёт process group / session leader (zombie-safe `procAlive()`).
 
-#### Личная shell-профиль агента (personal bash profile)
+### TUI: индикатор "Working"
 
-Инструменты `bash` / `bash_long` по умолчанию исполняются в **личном профиле**:
-
-| Путь | Назначение |
-|------|------------|
-| `~/.ollama/agent/rc.sh` | Приватный rc: alias, функции, экспорт env — sourc-ится перед каждой командой |
-| `~/.ollama/agent/history` | Лог всех выполненных команд (append-only, человекочитаемый) |
-
-**Alias promotion**: все `alias` из `rc.sh` автоматически конвертируются в одноимённые shell-
-функции, чтобы работали внутри неинтерактивного `bash -c` (обычный alias там не раскрывается).
-Имена с дефисами пропускаются — для них используйте функции.
-
-**Формат истории**: одна команда = одна строка вида `[YYYY-MM-DD HH:MM] <команда>`;
-многострочные команды схлопываются в одну строку, чтобы лог оставался читаемым:
-
-```
-[2026-11-16 21:45] ls -la && cat foo.txt
-```
-
-**Выключение**: env var `OLLAMA_BASH_PERSONAL=off|no|0|false` → чистый bash без профиля и истории.
-
-### Под-агенты: инструмент `delegate` + бинарник `bee`
-
-`delegate` запускает под-агентов как отдельные живые tmux-сессии (бинарник `bee`).
-Действия: `spawn` (старт с задачей), `list` (все агенты + ЯВНЫЙ статус), `status`
-(подробно про одного), `models` (доступные «мозги»: облачные из `providers.json` +
-локальные из `/api/tags`), `output` (хвост пейна, опц. `lines`), `stop`, `feed`
-(сообщение до или во время работы), `pause`/`resume`. Под-агенты имеют полную
-свободу; вы наблюдаете их вывод и направляете.
-
-- **Модель «мозга»** — аргумент `model` в spawn; единый источник —
-  `envconfig.BeeBrain()` (обязательная переменная `BEE_AGENT_MODEL`, встроенного
-  fallback'а нет).
-  Это отдельная переменная от `LAMA_MODEL`: bee и lama независимы. Перед спавном
-  модель проверяется (guard):
-  нет ни в providers, ни локально → явная ошибка вместо тишайшего 404 внутри сессии.
-- **Инструменты под-агента**: `run_command` (персистентный bash, опциональный
-  `timeout` 60–900 с, дефолт 120 — та же семантика, что у `bash_long`),
-  `read` / `write` / `edit` — прямые file-инструменты без round-trip через shell.
-  Долгая сборка больше не убивает агента: каждые 10 с в пейн печатается
-  прогресс-строка, а результат приходит с префиксом
-  `[Time: … | Duration: … | Since last run_command: …]`.
-- **Бюджет раундов** — 300 tool-loop итераций на запрос (сброс при supervisor correction).
-- **Автосохранение истории**: `bee` пишет JSON-снапшоты ПОЛНОЙ сессии в
-  `~/.ollama/subagent/chats_subagent/<ts>-delegate.json` — каждые 10 tool calls,
-  на каждый DONE задачи и при выходе процесса. Каждый файл содержит всю историю
-  целиком: все tool calls (полные аргументы + результат до 8 KB), поправки
-  супервизора (`feed`) и финальный ответ — без «потерянных кусков».
-
-#### Статус под-агента — всегда явный
-
-`bee` пишет state-файл (`/tmp/bee-state/<session>.json`, путь передаётся через
-`BEE_STATE`) и обновляет heartbeat каждые 5 с. `delegate list` / `status` / `output`
-читают его и показывают одну из строк:
-
-| Строка | Значение |
-|---|---|
-| `▶ WORKING (round N, tool X) · phase for 12s` | агент реально работает сейчас |
-| `✅ FINISHED (task done, N round(s), final answer)` | задача выполнена, процесс ждёт новую |
-| `🛑 STALLED (no heartbeat 50s; last: …)` | процесс есть, но не подаёт признаков жизни |
-| `💀 DEAD (tmux session gone, no heartbeat …)` | агента убили / он умер |
-| `❌ FAILED: http 500 …` | ошибка модели или фатальный сбой |
-| `⛔ STOPPED: max rounds (300) reached` | кончился бюджет раундов |
-| `⏸ PAUSED (frozen N pid)` | заморожен через `delegate pause` |
-| `⚠️ ORPHANED (tmux pane gone, brain pid N still alive — stop it)` | tmux-пейн умер, а «мозг» (PID из state-файла) живёт как отцепленный процесс: heartbeat пишет, но задачу не примет, пока его явно `stop`нуть |
-| `👻 GHOST (no state file, tmux gone, brain pid N alive — stop it)` | ни state-файла, ни сессии в tmux — а живой «мозг» найден сканом `/proc` по env; виден только после ghost sweep
-
-`output` дополнительно приписывает однозначную строку для основной модели:
-`⏳ AGENT IS STILL WORKING` / `✅ AGENT HAS FINISHED` / `❌ AGENT IS NOT RUNNING`.
-
-#### Почему под-агенты раньше «вылетали»
-
-Две причины, обе устранены:
-
-1. **`kill 0` на таймауте.** Персистентный bash агента жил в одной process group
-   с самим `bee`; по таймауту (30 с — любая сборка) в шелл писалось `kill 0`, что
-   убивало всю группу вместе с `bee` → tmux-сессия закрывалась, выглядело как
-   `tmux kill-server`. Теперь шелл запускается с `Setpgid` в собственной группе,
-   убивается только его дерево, а после таймаута шелл перезапускается.
-2. **Самоубийственная команда от модели.** `tmux kill-server`, `killall tmux`,
-   `pkill -f tmux`, `kill 0`, `killall bash` внутри `run_command` сносили сервер
-   вместе со всеми сессиями. Такие команды теперь отклоняются с объяснением
-   (см. `bee/guard.go`).
-
-#### Ghost sweep и session-wide stop: невидимые «мозги» больше не выживают
-
-«Мозг» под-агента (`bee`) запускается в собственной process session
-(`setsid`), поэтому смерть tmux-сессии, крах tmux-сервера или перезагрузка
-**не убивают его**: state-файл стёрт, сессия исчезла из `tmux list`, а процесс
-продолжает работать «невидимо». Раньше такой агент показывался ложным
-`💀 DEAD`, а `stop` не находил чего убить (0 процессов) — мозг выживал.
-
-**Ghost sweep** (`delegate_ghost.go`). Источник истины — не tmux list и не
-state-файлы, а процессы в памяти: `findGhosts()` сканирует `/proc/<pid>/environ`
-и находит живые мозги по env `BEE_STATE`/`BEE_SESSION`, которые мы экспортируем
-при spawn. Найденных агентов `sweepGhosts()` **adopt'ит в реестр** этой сессии:
-после этого они видны в `list` со статусной строкой (`⚠️ ORPHANED` / `👻 GHOST`),
-a `stop`/`feed` работают по id. Sweep ещё и **backfill'ит `brainPid`** для
-агентов, которые создал сам `spawn()` этой сессии (раньше у них pid мозга не был
-записан — ghost без state-файла оставался невидимым: ложный `DEAD`, `stop`
-убивал 0).
-
-**Session-wide stop** (`delegate.go::stop`). Ключевая ловушка: `tmux kill-session`
-шлёт сигналы **только прямым детям** пейна, а setsid-мозг и его дети живут в
-чужой session и выживают как сироты. Поэтому `stop`:
-1. снимает дерево процессов **до** убийства сессии (корень = pid пейна);
-2. явно убивает это дерево (`kill -9` по каждому живому, не-zombie);
-3. находит pid «мозга» (из state-файла или backfilled `brainPid`) и бьёт
-   сначала по всей его process group (`kill -9 -pid`), а если мозг — настоящий
-   **session leader** (`sess == pid` из `/proc/<pid>/stat`) — дополнительно
-   добивает все pids этой session: дети `run_command` могут жить в собственных
-   пgrp внутри той же session и пережить `-pid`. Убьём чужую сессию мы не
-   зацепим (она leader'а не своего).
-
-Живость процесса проверяет `procAlive()` — zombie-safe: zombie (`Z`) уже мёртв,
-просто не собран репетитором, и считается мёртвым.
-
-### TUI: перманентный индикатор "Working"
-
-Пока модель активна (`running == true`), внизу отображается постоянная строка:
-```
-○ Working [thinking ↓ 150]    ● Working [bash]    ◉ Working [out ↓ 42]
-```
-- **Пульс** (○ ◉ ●) — «сердцебиение»: круг наполняется и опустошается
-  (~1.4 с/кадр, полный цикл ≈ 5.6 с) — спокойно, без стробоскопа.
-- **Фаза** показывает текущий режим: thinking / tool name / out streaming.
-  Имя инструмента видно с момента детекта вызова — в т.ч. write/edit уже во
-  время стриминга их аргументов (partial ToolCalls, коммит 45156f4d6), и оно
-  остаётся после быстрого инструмента — до тех пор, пока модель обрабатывает
-  его результат.
-- **Stall warning**: если >15с нет ни одного события от модели → `⚠️ no data 18s`.
-  Подавляется, пока активен инструмент или ожидается ответ модели —
-  тишина в этих состояниях нормальна.
-
-- **Очередь сообщений** показывается СПРАВА от индикатора, одной строкой:
-  `● Working [bash]  ·  ⏳ queued (2): текст первого…`. Раньше во время
-  генерации строка `queued (N)` исчезала совсем (индикатор перебивал её),
-  и было непонятно, встало ли сообщение в очередь.
-
-Индикатор виден во всех фазах (thinking, tool execution, chat streaming) —
-не исчезает при переходах между режимами.
+Пока модель активна: `○ Working [thinking ↓ 150]`, `● Working [bash]`, `◉ Working [out ↓ 42]` — пульс ~1.4 с/кадр, фаза (thinking / имя инструмента / out streaming). Stall warning: >15 с без событий → `⚠️ no data 18s` (подавляется, пока активен инструмент). Очередь — справа от индикатора: `⏳ queued (2): …`.
 
 ### Внешние провайдеры (external API)
 
-Форк умеет проксировать модели внешних API-провайдеров через тот же `/api/chat`,
-что и локальные. Конфиг — обычный JSON рядом с остальными настройками Ollama:
-`~/.ollama/providers.json`.
+Проксирование моделей внешних API через `/api/chat` по конфигу `~/.ollama/providers.json`:
 
 ```json
-{
-  "providers": [
-    {
-      "name": "proxyapi",
-      "base_url": "https://api.proxyapi.ru/v1",
-      "api_key": "sk-...",
-      "models": ["qwen/qwen3.8-27b", "deepseek/deepseek-v4.1-flash-1017"],
-      "context_window": 131072,
-      "context_windows": {"qwen/qwen3.8-27b": 262144}
-    }
-  ]
-}
+{"providers": [{"name": "proxyapi", "base_url": "https://api.proxyapi.ru/v1", "api_key": "sk-...",
+  "models": ["deepseek/deepseek-v4.1-flash-1214", "perplexity/sonar", "qwen/qwen4-35b-a3b"],
+  "context_window": 131072, "context_windows": {"qwen/qwen4-35b-a3b": 1000000}}]}
 ```
 
-- `name` — первый сегмент имени модели в API (`proxyapi/qwen/qwen3.8-27b`);
-  сравнивается без учёта регистра;
-- `base_url` — база OpenAI-совместимого API (хвостовой `/` отбрасывается);
-- `models` — список `vendor/model`, как их ждёт провайдер; именно эти имена
-  видны в `/api/tags` и в пикере `/model` с префиксом `<name>/`;
-- `context_window` (необязательно) — окно контекста в токенах по умолчанию для
-  всех моделей провайдера;
-- `context_windows` (необязательно) — per-model переопределение:
-  `{"qwen/qwen3.8-27b": 262144}`; регистр не важен, значения ≤ 0 отбрасываются.
-- `reasoning_style` (необязательно) — формат reasoning-параметра в API-запросе:
-  - `"aitunnel"` (default): `{"reasoning": {"effort": "medium"}}`
-  - `"openai"`: `{"reasoning_effort": "medium"}`
-- модели с префиксом провайдера уходят во внешний API, локальные — нет
-  (ветка `tryParseExternalModel` в `server/providers.go`).
-
-### Per-model system prompts
-
-Каждая внешняя модель может иметь СВОЙ системный промпт вместо общего:
-
-```
-~/.ollama/external_prompts/
-├── <provider_name>/
-│   ├── <model_id>.md     ← пер-модельный prompt (если есть, используется)
-│   └── ...
-└── README.md             ← создаётся автоматически при первом запуске
-```
-
-Файл ищется как `external_prompts/<provider>/<model_sanitized>.md`, где
-`/` в model ID заменяется на `_`. Если файла нет → fallback на глобальный
-`external_system_prompt.md`.
-
-Пример: модель `proxyapi/deepseek/deepseek-v4.1-flash-1017` ищет файл:
-`~/.ollama/external_prompts/proxyapi/deepseek_deepseek-v4.1-flash-1017.md`
-
-STABLE prompt per model → **prompt prefix caching** у провайдера работает оптимально.
-Каталоги + README создаются автоматически при первом запуске сервера.
-
-Зачем `context_window`: внешний API не отдаёт размер окна (в ответе
-`/v1/models` только `id`/`owned_by`). Значение из конфига попадает в
-`details.context_length` ответа `/api/show`, оттуда — в бюджет компактора.
-
-Для **внешних API-моделей** TUI-агент по умолчанию поднимает окно до ~10 млн
-токенов (даже без `context_window`), поэтому история почти не сжимается и
-`/zip off` для них, как правило, не нужен. Это влияет только на внешние
-провайдеры; локальные и ollama.com cloud модели используют своё реальное окно
-(running num_ctx / рекомендация) и уплотняются по-прежнему. Точное (обычно
-меньшее) значение для API задаётся `context_window`.
-
-Автосжатие контекста можно выключить на время сессии TUI: `/zip` (алиас `/зип`)
-переключает его, `/zip on|off` задаёт явно. По умолчанию — включено. При
-выключенном автосжатии компактор остаётся доступен вручную (`/compact`), а
-бюджеты обрезки вывода инструментов по размеру окна продолжают работать.
-Состояние живёт в рамках запущенного TUI и переживает переключение модели.
-Порог автосжатия адаптивный, по тирам размера контекстного окна:
-<32k → 85%, 32–50k → 90%, 50–80k → 93%, >80k → 95% (`agent/compactor.go`).
-
-Порядок поиска файла (`providerConfigPaths()`, `server/providers.go`):
-1. `$OLLAMA_PROVIDERS_CONFIG` — если задан, **только** он (без фолбэков);
-2. `$OLLAMA_HOME/providers.json`, иначе `~/.ollama/providers.json`;
-3. `/etc/ollama/providers.json` — системный фолбэк.
-
-Демон работает под `User=ollama` с чужим `$HOME`, поэтому путь в `/home/<user>`
-требует drop-in с явным путём и ACL на каталог:
-
-```bash
-# /etc/systemd/system/ollama.service.d/providers.conf
-# [Service]
-# Environment="OLLAMA_PROVIDERS_CONFIG=/home/voron/.ollama/providers.json"
-
-sudo setfacl -m u:ollama:x  /home/voron
-sudo setfacl -m u:ollama:rx /home/voron/.ollama
-sudo setfacl -m u:ollama:r  /home/voron/.ollama/providers.json
-sudo systemctl daemon-reload && sudo systemctl restart ollama
-
-sudo journalctl -u ollama -n 50 | grep -i providers
-# providers: config loaded path=/home/voron/.ollama/providers.json
-# providers: loaded external provider name=proxyapi models=2
-curl -s http://127.0.0.1:11434/api/tags | grep proxyapi
-```
-
-Файл держим обычным файлом (не симлинком) с правами `600`/`640`: ключи не должны
-быть доступны другим пользователям.
-
-### Системный промпт для внешних моделей
-
-Универсальный промпт применяется **только** к моделям внешних провайдеров;
-локальные модели не затрагиваются ни на одном пути.
-
-Файл (первый найденный побеждает):
-1. `$OLLAMA_EXTERNAL_SYSTEM_PROMPT` — если задан, другие пути не смотрятся;
-2. `external_system_prompt.md` в каталоге конфига провайдеров;
-3. `system_prompt.md` там же (алиас).
-
-Каталог конфига (`externalPromptConfigDir()`, `server/external_prompt.go`):
-`dirname($OLLAMA_PROVIDERS_CONFIG)` → `$OLLAMA_HOME` → `~/.ollama`.
-То есть промпт лежит рядом с `providers.json`: `/home/voron/.ollama/external_system_prompt.md`.
-
-```bash
-# правки подхватываются без рестарта демона (кэш по mtime + размеру)
-# но можно и релоад демона чтобы быстрее подхватились модели апи и промт апи
-nano ~/.ollama/external_system_prompt.md
-ollama show proxyapi/qwen/qwen3.8-27b   # блок System
-```
-
-Куда попадает промпт:
-- `buildOpenAIRequest` — первым сообщением `role: system` в исходящем запросе;
-  если клиент уже прислал system с этим текстом — не дублируется, если прислал
-  свой system — склеивается как `промпт + "\n\n" + свой`;
-- `ShowHandler` — внешняя модель отдаёт промпт в `ShowResponse.System`, поэтому
-  TUI включает его в запрос и показывает в `/system`;
-- `/system off` в TUI отключает его и для внешних моделей.
-
-Промпт общий для всех провайдеров; per-provider override пока нет.
+- `name` — первый сегмент имени (`proxyapi/deepseek/...`), регистр не важен; `base_url` — OpenAI-совместимая база; `models` — `vendor/model` (видны в `/api/tags` и пикере `/model`); `context_window` — дефолт окна провайдера, `context_windows` — per-model (≤0 отбрасываются); `reasoning_style` — `"aitunnel"` (`{"reasoning":{"effort":"medium"}}`, дефолт) или `"openai"` (`{"reasoning_effort":"medium"}`). Ветка `tryParseExternalModel` в `server/providers.go`.
+- **Порядок поиска** (`providerConfigPaths()`): `$OLLAMA_PROVIDERS_CONFIG` — только он (без фолбэков); `$OLLAMA_HOME/providers.json` / `~/.ollama/providers.json`; `/etc/ollama/providers.json` — системный фолбэк. Демон — `User=ollama`, `EnvironmentFile=/etc/ollama/env` (drop-in'ы удалены); путь в `/home/<user>` требует ACL: `sudo setfacl -m u:ollama:x /home/voron`, `u:ollama:rx /home/voron/.ollama`, `u:ollama:r /home/voron/.ollama/providers.json`. Файл держим обычным (не симлинк), `600`/`640`.
+- **Per-model system prompts:** `~/.ollama/external_prompts/<provider>/<model_sanitized>.md` (`/` → `_`); нет файла → глобальный `external_system_prompt.md`. Каталоги создаются при первом запуске; стабильный prompt → prompt prefix caching у провайдера.
+- **Системный промпт внешних моделей:** только внешние; первый найденный — `$OLLAMA_EXTERNAL_SYSTEM_PROMPT`, затем `external_system_prompt.md` / `system_prompt.md` рядом с `providers.json` (каталог `externalPromptConfigDir()`). Правки подхватываются без рестарта (кэш по mtime + размеру). Попадает как первое `role: system` (не дублируется, если клиент прислал тот же; склеивается с чужим system); в `ShowResponse.System` — TUI показывает в `/system`; `/system off` отключает.
+- Внешние модели: TUI по умолчанию поднимает окно до ~10 млн токенов (даже без `context_window`), поэтому история почти не сжимается; точное значение — `context_window`. Автосжатие — `/zip` (по умолчанию вкл.); выкл. — только ручной `/compact`. Порог адаптивный по тирам: <32k → 85%, 32–50k → 90%, 50–80k → 93%, >80k → 95% (`agent/compactor.go`); `OLLAMA_AGENT_COMPACT_AT_TOKENS` — абсолютный потолок (`min(тир × окно, потолок)`), дефолт кода 0 (выкл.).
 
 ### Слэш-команды
 
 | Команда | Алиасы | Назначение |
-|---------|--------|------------|
+|---|---|---|
 | `/model` | — | Переключить модель |
 | `/new` | `/новый`, `/нов` | Новый чат |
 | `/think` | — | Уровень размышлений (auto/on/off/low/medium/high/max) |
-| `/think-forever <level>` | — | Персистентный уровень на все сессии: low/medium/high/max/off. Без аргумента — справка + текущее значение. Сохраняется в `~/.ollama/config.json` |
+| `/think-forever <level>` | — | Персистентный уровень (low/medium/high/max/off); без аргумента — справка. Сохраняется в `~/.ollama/config.json` |
 | `/tools` | — | Вкл/выкл инструменты |
 | `/system [on\|off]` | — | Показать / вкл. / выкл. системный промпт |
 | `/skills` | — | Скиллы: список, `import codex\|claude\|pi`, `remove <имя>` (горячая перезагрузка) |
-| `/mcp [reload]` | — | MCP-серверы: список / переподключение без рестарта |
+| `/mcp [reload]` | — | MCP-серверы: список / переподключение |
 | `/compact` | — | Сжать старую часть контекста вручную |
-| `/zip [on\|off]` | `/зип` | Автосжатие контекста (по умолчанию вкл.; выкл. = только ручной `/compact`) |
-| `/predsave-compaction [on\|off]` | — | Пресейв: (1) JSON-снапшот диалога в `~/.ollama/chats/` перед каждой компакцией (ручной и авто); (2) непрерывный кумулятивный JSONL-лог всех сообщений `chat-<ts>-dialog.jsonl` — полная история до любой компакции. Глобально, по умолчанию вкл. |
+| `/zip [on\|off]` | `/зип` | Автосжатие (по умолчанию вкл.) |
+| `/predsave-compaction [on\|off]` | — | Пресейв: JSON-снапшот перед каждой компакцией + непрерывный JSONL-лог `chat-<ts>-dialog.jsonl` (по умолчанию вкл.) |
 | `/help` | `/?` | Список команд |
 | `/bye` | `/exit` | Выход |
 | `/prompt` | `/промт`, `/промпт` | Показать полный промпт, инструменты и сообщения |
-| `/очисточередь` | `/clear` | Очистить очередь ожидающих промптов |
-| `/enterwatch [сек]` | `/время` | Автоотправка набранного в строке ввода текста агенту через N сек бездействия (без аргумента = вкл/выкл, по умолчанию 120 с; `0` = выкл) |
-| `/heartbeat "текст"` | `/авторитм` | Периодически слать сообщение ИИ (по умолчанию до 100 сообщений, затем сам останавливается) |
+| `/очисточередь` | `/clear` | Очистить очередь промптов |
+| `/enterwatch [сек]` | `/время` | Автоотправка набранного через N сек бездействия (по умолчанию 120 с; `0` = выкл) |
+| `/heartbeat "текст"` | `/авторитм` | Периодически слать сообщение ИИ (по умолчанию до 100 сообщений) |
 | `/heartbeat-time <сек>` | `/авторитм-тайм` | Интервал heartbeat (0 = выкл) |
-| `/heartbeat-count [кол-во]` | `/авторитм-количество` | Лимит сообщений heartbeat: по умолчанию 100; без аргумента — показать остаток; `0` = безлимит |
-| `/token` | `/токен` | Показывать причину остановки и токены под ответами (вкл/выкл) |
-| `/fullthink` | `/фуллмысль` | Показать / скрыть полные детали размышлений (вкл/выкл) |
-| `/save [файл\|путь]` | `/сохранить-чат` | Сохранить всю сессию: все блоки (сообщения со временем отправки, обдумывание/thinking, инструменты, служебные пометки) + полный запрос модели в поле `request`. Вверху файла общая дата; у `user`/`assistant` — время отправки `sent_at`, у остальных блоков — `started_at`/`finished_at` только если известно. Без аргумента → `~/.ollama/chat-<дата>.json`; имя → `~/.ollama/<имя>.json`; путь → от рабочей папки |
-| `/save-clear [файл\|путь]` | — | То же, что `/save`: весь диалог буквально целиком — все строки, обдумывание/thinking, выводы команд и инструментов + сырой запрос модели в поле `request`. Ничего не обрезается. Пути те же, что у `/save` |
-| `/add <пути...>` | `/прикрепить` | Загрузить текстовые файлы (.txt/.md/.py/.json/…), PDF (с копируемым текстом, через pdftotext) или папки (только верхний уровень) в контекст. Изображения не принимаются — путь вставь текстом для vision. Аналог есть и в CLI `ollama chat`. |
+| `/heartbeat-count [кол-во]` | `/авторитм-количество` | Лимит heartbeat (по умолчанию 100; `0` = безлимит) |
+| `/token` | `/токен` | Причина остановки и токены под ответами (вкл/выкл) |
+| `/fullthink` | `/фуллмысль` | Показать / скрыть полные детали размышлений |
+| `/save [файл\|путь]` | `/сохранить-чат` | Сохранить сессию целиком (все блоки + полный запрос в `request`); без аргумента → `~/.ollama/chat-<дата>.json` |
+| `/save-clear [файл\|путь]` | — | То же, что `/save`: буквально весь диалог, ничего не обрезается |
+| `/add <пути...>` | `/прикрепить` | Текстовые файлы, PDF (`pdftotext`) или папки (верхний уровень) в контекст |
 
 ### Spillover (экономия токенов)
 
-Большие выводы инструментов (>~15k символов) автоматически сохраняются в файл
-`$TMPDIR/ollama-spill/{hash}.txt` (на Linux: `/tmp/ollama-spill/`), а в контексте остаётся preview + путь.
-Модель решает, читать ли полный вывод через file tool.
+Выводы инструментов >~15k символов → файл `$TMPDIR/ollama-spill/{hash}.txt` (`/tmp/ollama-spill/`), в контексте — preview + путь.
 
-### Per-model K/V cache quantization (`kv_cache_type_k` / `kv_cache_type_v`)
+### Per-model K/V cache quantization
 
-KV-кэш квантуется **per-модель** через PARAMETER в Modelfile; K и V задаются раздельно (llama-server: `--cache-type-k` / `--cache-type-v`):
-```
-PARAMETER kv_cache_type_k q4_1   # квант ключей
-PARAMETER kv_cache_type_v f16    # квант значений (можно другой, чем K)
-PARAMETER kv_cache_type  q8_0    # шорткат: обе половины сразу
-```
-- Приоритет: `kv_cache_type_k/v` → шорткат `kv_cache_type` → глобальная `OLLAMA_KV_CACHE_TYPE` (fallback для моделей без параметров) → `f16`. Значения: f32, f16, bf16, q8_0, q4_0, q4_1, iq4_nl, q5_0, q5_1; `default`/пусто = «не задан».
-- Невалидный тип НЕ роняет загрузку (llama-server иначе падает на старте без fallback): логируется warn и берётся следующий уровень приоритета. Квантованный V требует flash attention (`OLLAMA_FLASH_ATTENTION=1`).
-- `ollama list` показывает колонки **KV-K / KV-V** (пусто → `-`); `ollama ps` — то же для загруженной модели.
-- Реализация: параметры живут в `api.Runner` (значит работают и как options API); резолв — `server/kv_cache.go`, флаги llama-server — `llm/server.go`; перезагрузка runner'а при смене типа срабатывает автоматически через сравнение Options.
+`PARAMETER kv_cache_type_k q4_1`, `PARAMETER kv_cache_type_v f16`, шорткат `PARAMETER kv_cache_type q8_0` (llama-server `--cache-type-k` / `--cache-type-v`). Приоритет: `kv_cache_type_k/v` → шорткат → глобальная `OLLAMA_KV_CACHE_TYPE` → `f16`; значения `f32, f16, bf16, q8_0, q4_0, q4_1, iq4_nl, q5_0, q5_1`. Невалидный тип — warn и следующий уровень (не роняет загрузку); квантованный V требует flash attention. `ollama list` / `ollama ps` показывают колонки KV-K / KV-V. Резолв — `server/kv_cache.go`, флаги — `llm/server.go`.
 
-### Service
+### Service (TUI, пункт меню 3)
 
-TUI: пункт меню **Service** — сервисные операции.
-Подпункты:
-- **Recreate env vars (~/.ollama/env)** — записывает в `$HOME/.ollama/env` полный справочник переменных окружения (все известные бинарнику: сервер, клиент, модели, GPU, дебаг, агент, провайдеры, сеть). Строки **закомментированы** — файл ничего не переопределяет, пока переменную не раскомментируют. Подтверждение y/n, sudo не нужен. Приоритет: `~/.ollama/env` > process env > `/etc/ollama/env`.
-- **Effective env vars** — таблица ВСЕХ глобальных переменных (список из `envconfig.AsMap()`) с **актуальным effective-значением** и меткой **источника победителя**: `[~/.ollama/env]`, `[process env]`, `[/etc/ollama/env]` или `[default]` (явно не задан — действует встроенный дефолт). Пустые значения показываются как `<empty>`. Скролл ↑/↓ и PgUp/PgDn, назад esc. Строка-предупреждение: значения соответствуют текущему процессу TUI; демон может держать старые до рестарта.
-- Полнота справочника защищена тестом `envconfig/reference_template_test.go` (сверка с `envconfig.AsMap()`).
+- **First launch** — пересоздать `~/.ollama` (env, `providers.json` с маскированным `sv-****` ключом, external prompts, knowledge/chats/agent/subagent/hibernate).
+- **Recreate env vars (~/.ollama/env)** — полный справочник из реестра `envconfig/registry.go` (все закомментированы). Подтверждение y/n, sudo не нужен.
+- **Effective env vars** (подпункт 2) — таблица ВСЕХ глобальных переменных из `envconfig.AsMap()` с effective-значением и победителем `[~/.ollama/env]` / `[process env]` / `[/etc/ollama/env]` / `[default]`; пустые — `<empty>`. Скролл ↑/↓, PgUp/PgDn, назад — esc. Полнота — тест `envconfig/reference_template_test.go`. Подробно — `VORON-RUNBOOK.md §6`.
 
 ### Engram/PLE lazy loading (`OLLAMA_ENGRAM_EMBED_LAZY_MODE_ENABLED`)
 
-Для моделей с огромными n-gram engram-таблицами (Qwen4, DeepSeek V4-подобные) таблица `per_layer_token_embd` (PLE) может занимать десятки GB. Когда переменная включена (`1`), fork добавляет llama-server флаг `--lazy-mode on` — таблица остаётся в GGUF-файле на SSD, а её строки читаются по требованию, экономя VRAM/RAM. Флаг `-ot per_layer_token_embd=CPU` намеренно НЕ добавляется: user-set tensor override ломает llama.cpp `--fit` (abort → OOM, ggml-org/llama.cpp#27872), а без него fit сам корректно размещает модель, и lazy-таблица всё равно не попадает в VRAM. По умолчанию выключено.
-- Грамматика значения (bool-переменные fork'а, `envconfig.BoolWithDefault`): вкл = `1`/`t`/`true`, выкл = `0`/`f`/`false`/`off` (регистр и пробелы не важны). **`on`/`yes` НЕ распознаются** и дают дефолт; любая опечатка тоже даёт дефолт (выключено) — опечатка в env-файле не может молча включить фичу.
-- Файл: `~/.ollama/env` (закомментировано: `#OLLAMA_ENGRAM_EMBED_LAZY_MODE_ENABLED=1`), аналог в `/etc/ollama/env`.
-- TUI: **Service** → **Effective env vars** — переменная видна в таблице (группа GPU / VRAM) с effective-значением и источником.
-- Справочник справляется из единого реестра `envconfig/registry.go` (секция GPU / VRAM).
+Для моделей с огромными n-gram таблицами (`per_layer_token_embd`, десятки GB): при `1` добавляется `--lazy-mode on` — таблица остаётся на SSD, строки читаются по требованию. `-ot …=CPU` намеренно не добавляется (ломает `--fit`, llama.cpp#27872). По умолчанию выкл. Bool-граматика (`envconfig.BoolWithDefault`): вкл = `1`/`t`/`true`, выкл = `0`/`f`/`false`/`off`; `on`/`yes` не распознаются → дефолт. Сейчас активна в `~/.ollama/env` (`=1`); в `/etc/ollama/env` — закомментирована. Видна в Service → Effective env vars (GPU / VRAM).
 
 ### Обходы багов llama.cpp
 
-- **`"properties": null` в схеме инструмента** — `api.ToolFunctionParameters.Properties` помечено `json:"properties,omitempty"`.
-  У инструментов без аргументов (`screenshot`, `windows`) `Properties == nil`, и раньше в JSON уходило
-  `"properties":null`. llama.cpp `b13792` (`common/json-schema.cpp`) такое отвергает:
-  `500 JSON schema error at #: properties must be an object` — падал весь запрос, а не только один инструмент.
-  Теперь ключ просто отсутствует: `{"type":"object"}` = «любой объект». Писать `"properties":{}` нельзя —
-  это значит «свойств не разрешено».
-- **Проглоченный OOM мультимодального проектора** — llama.cpp логирует `cudaMalloc failed: out of memory`
-  при аллокации GPU-буферов mmproj, **но не падает**: mtmd игнорирует неудачный reserve, `/health` отвечает `ok`,
-  а каждый следующий запрос умирает с голым `CUDA error: out of memory`. `llm/llama_server.go`
-  (`memoryParsingWriter.scanProjectorAlloc` + `projectorAllocError`) ловит такую строку **только внутри окна**
-  `mtmd_backends: using <GPU> backend` → `load_model: loaded multimodal model` и превращает её в startup OOM —
-  срабатывает штатный ретрай `retryWithMMProjCPUOffload` с `--no-mmproj-offload` (проектор уходит на CPU).
-  Актуально при большом `num_ctx` (например 200000): текстовые веса + KV занимают почти всю VRAM,
-  а проектору (≈2 GiB) места уже нет.
+- **`"properties": null` в схеме инструмента** — `api.ToolFunctionParameters.Properties` помечено `json:"properties,omitempty"`; инструменты без аргументов (`screenshot`, `windows`) раньше давали `"properties":null` — `llama-b13792` отвергает: `500 JSON schema error at #: properties must be an object`. Теперь ключ отсутствует (`{"type":"object"}`); `"properties":{}` нельзя — это «свойств не разрешено».
+- **Проглоченный OOM проектора** — `cudaMalloc failed: out of memory` при аллокации mmproj, но mtmd не падает: `/health` — `ok`, запросы умирают с голым `CUDA error: out of memory`. `llm/llama_server.go` ловит строку в окне `mtmd_backends: using <GPU> backend` → `load_model: loaded multimodal model` и превращает в startup OOM → штатный ретрай `retryWithMMProjCPUOffload` (`--no-mmproj-offload`). Актуально при большом `num_ctx` (200000).
 
 ### База знаний (RAG)
 
-Каталог `~/.ollama/knowledge/` для документов (`.txt`, `.md`, **`.pdf`** — извлечение через `pdftotext`).
-Инструмент `knowledge_search`: BM25-поиск по чанкам (~500 слов, overlap 10%), хранится в SQLite FTS5.
-Дата-осознанность: каждый чанк несёт дату изменения файла; при равной релевантности более свежие знания ранжируются выше (экспоненциальный decay — `RecencyBoost`/`RecencyHalfLife` в `internal/knowledge`). У каждого источника в выдаче указана дата обновления.
-TUI: пункт меню «Knowledge base / RAG» → `i` = индексация now, `o` = открыть папку.
+`~/.ollama/knowledge/` (`.txt`, `.md`, **`.pdf`** — `pdftotext`). `knowledge_search`: BM25 по чанкам (~500 слов, overlap 10%), SQLite FTS5; чанки несут дату изменения файла, свежие ранжируются выше (`RecencyBoost`/`RecencyHalfLife`, `internal/knowledge`). TUI: «Knowledge base / RAG» → `i` — индексация, `o` — открыть папку.
 
 Короткие клавиши: `Alt+Enter` — перенос строки; `Shift+Tab` — режим доступа; `Ctrl+O` — детали транскрипта; `↑/↓` — предыдущие промпты.
-
-
