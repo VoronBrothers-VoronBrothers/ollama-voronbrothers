@@ -147,10 +147,13 @@ func search(s, sub string) bool {
 	}
 	return false
 }
-// Per-call preserve=true must keep the original resolution even when the
-// global cap is small.
+
+// Per-call preserve=true must keep the original resolution only when
+// OLLAMA_AGENT_VIEW_IMAGE_ALLOW_PRESERVE=1; by default it is ignored
+// (downscale stays on, preventing CUDA OOM).
 func TestViewImagePreserveKeepsOriginal(t *testing.T) {
 	t.Setenv("OLLAMA_AGENT_VIEW_IMAGE_MAX_DIM", "64")
+	t.Setenv("OLLAMA_AGENT_VIEW_IMAGE_ALLOW_PRESERVE", "1")
 	envconfig.ResetCacheForTest()
 	defer envconfig.ResetCacheForTest()
 
@@ -169,6 +172,26 @@ func TestViewImagePreserveKeepsOriginal(t *testing.T) {
 	}
 	if !contains(result.Content, "scale 1.0") {
 		t.Fatalf("preserve content missing scale note: %q", result.Content)
+	}
+}
+
+func TestViewImagePreserveIgnoredByDefault(t *testing.T) {
+	t.Setenv("OLLAMA_AGENT_VIEW_IMAGE_MAX_DIM", "64")
+	t.Setenv("OLLAMA_AGENT_VIEW_IMAGE_ALLOW_PRESERVE", "")
+	envconfig.ResetCacheForTest()
+	defer envconfig.ResetCacheForTest()
+	path := makeTestPNG(t, 200, 100)
+	v := &ViewImage{}
+	result, err := v.Execute(context.Background(), agent.ToolContext{WorkingDir: t.TempDir()}, map[string]any{"path": path, "preserve": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, _, err := image.Decode(bytes.NewReader(result.Images[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if img.Bounds().Dx() > 64 || img.Bounds().Dy() > 64 {
+		t.Fatalf("preserve was not ignored by default: %dx%d", img.Bounds().Dx(), img.Bounds().Dy())
 	}
 }
 

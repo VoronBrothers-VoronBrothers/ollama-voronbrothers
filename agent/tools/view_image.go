@@ -35,7 +35,7 @@ type ViewImage struct{}
 func (v *ViewImage) Name() string { return "view_image" }
 
 func (v *ViewImage) Description() string {
-	return "Load an image from a file path and attach it so you can see its contents. Use this when the user references an image by path. Pass max_dim to cap the longest side, or preserve=true to attach the original resolution (useful for precise coordinates). The result reports the original and presented sizes and the scale, so you can map coordinates without guessing."
+	return "Load an image from a file path and attach it so you can see its contents. Use this when the user references an image by path. By default the attachment is downscaled to OLLAMA_AGENT_VIEW_IMAGE_MAX_DIM (1568px) to avoid CUDA OOM on GPU-bound models; preserve=true and max_dim=0 are ignored unless explicitly allowed via OLLAMA_AGENT_VIEW_IMAGE_ALLOW_PRESERVE=1. Pass max_dim to cap the longest side. The result reports the original and presented sizes and the scale, so you can map coordinates without guessing."
 }
 
 func (v *ViewImage) Schema() api.ToolFunction {
@@ -50,7 +50,7 @@ func (v *ViewImage) Schema() api.ToolFunction {
 	})
 	props.Set("preserve", api.ToolProperty{
 		Type:        api.PropertyType{"boolean"},
-		Description: "Optional: attach the original resolution without downscaling (default false). Use for coordinate-critical viewing.",
+		Description: "Optional: attach the original resolution without downscaling. Ignored unless OLLAMA_AGENT_VIEW_IMAGE_ALLOW_PRESERVE=1 (default off, to prevent OOM).",
 	})
 	return api.ToolFunction{
 		Name:        v.Name(),
@@ -97,12 +97,19 @@ func (v *ViewImage) Execute(_ context.Context, toolCtx agent.ToolContext, args m
 		return agent.ToolResult{}, fmt.Errorf("cannot read image: %w", err)
 	}
 
-	// Per-call override: preserve / max_dim win over the global env cap.
+	// Per-call override: preserve / max_dim win over the global env cap, but only
+	// when explicitly allowed — otherwise a full-resolution 1920x1080 screenshot
+	// attached verbatim OOMs a GPU-bound model (incident 2027-01-01).
+	allowPreserve := os.Getenv("OLLAMA_AGENT_VIEW_IMAGE_ALLOW_PRESERVE") == "1"
 	maxDim := int(envconfig.ViewImageMaxDim())
-	if preserve, ok := args["preserve"].(bool); ok && preserve {
+	if preserve, ok := args["preserve"].(bool); ok && preserve && allowPreserve {
 		maxDim = 0
 	} else if m, ok := parseIntArg(args["max_dim"]); ok {
-		maxDim = m
+		if m == 0 && !allowPreserve {
+			// max_dim=0 would disable downscale; keep the safe cap instead.
+		} else {
+			maxDim = m
+		}
 	}
 
 	data, note := downscaleImageIfNeeded(data, maxDim)
