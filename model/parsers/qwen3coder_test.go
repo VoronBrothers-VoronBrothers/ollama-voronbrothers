@@ -1,6 +1,7 @@
 package parsers
 
 import (
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
@@ -808,14 +809,14 @@ func TestQwenToolCallValueParsing(t *testing.T) {
 		{
 			desc:      "array of numbers",
 			paramType: api.PropertyType{"array"},
-			raw:       `[1, 2.5, 3]`,
-			want:      []any{float64(1), 2.5, float64(3)},
+			raw:       `[1, 2.5, 9007199254740993]`,
+			want:      []any{json.Number("1"), json.Number("2.5"), json.Number("9007199254740993")},
 		},
 		{
 			desc:      "array of mixed types",
 			paramType: api.PropertyType{"array"},
 			raw:       `["string", 123, true, null]`,
-			want:      []any{"string", float64(123), true, nil},
+			want:      []any{"string", json.Number("123"), true, nil},
 		},
 		{
 			desc:      "empty array",
@@ -828,7 +829,7 @@ func TestQwenToolCallValueParsing(t *testing.T) {
 			desc:      "simple object",
 			paramType: api.PropertyType{"object"},
 			raw:       `{"key": "value", "number": 42}`,
-			want:      map[string]any{"key": "value", "number": float64(42)},
+			want:      map[string]any{"key": "value", "number": json.Number("42")},
 		},
 		{
 			desc:      "nested object",
@@ -866,6 +867,12 @@ func TestQwenToolCallValueParsing(t *testing.T) {
 			paramType: api.PropertyType{"array"},
 			raw:       "[1, 2, unclosed",
 			want:      "[1, 2, unclosed",
+		},
+		{
+			desc:      "trailing data after a JSON value",
+			paramType: api.PropertyType{"object"},
+			raw:       `{"id":9007199254740993} true`,
+			want:      `{"id":9007199254740993} true`,
 		},
 		{
 			desc:      "invalid JSON object falls back to string",
@@ -982,7 +989,7 @@ func TestQwenToolCallValueParsing(t *testing.T) {
 			desc:      "array or object union - valid array",
 			paramType: api.PropertyType{"array", "object"},
 			raw:       `[1, 2, 3]`,
-			want:      []any{float64(1), float64(2), float64(3)},
+			want:      []any{json.Number("1"), json.Number("2"), json.Number("3")},
 		},
 		{
 			desc:      "array or object union - valid object",
@@ -994,7 +1001,7 @@ func TestQwenToolCallValueParsing(t *testing.T) {
 			desc:      "object or array union - valid array (precedence test)",
 			paramType: api.PropertyType{"object", "array"},
 			raw:       `[1, 2, 3]`,
-			want:      []any{float64(1), float64(2), float64(3)},
+			want:      []any{json.Number("1"), json.Number("2"), json.Number("3")},
 		},
 		{
 			desc:      "complex multi-type union - null",
