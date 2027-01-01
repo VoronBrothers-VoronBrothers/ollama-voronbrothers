@@ -19,6 +19,12 @@ import (
 // inode while the path now points at a new build. Hashing both sides is the
 // only reliable check: ldflags version strings can be missing or duplicated.
 //
+// The running binary is hashed via /proc/self/exe itself, NOT via the path
+// readlink returns: for a replaced binary readlink yields
+// "/usr/local/bin/lama (deleted)", which does not exist and cannot be
+// opened — hashing that path errored, so the check fell back to false and
+// new_context silently did an in-process reset with the OLD parser.
+//
 // Errors are treated as "no replacement": if we cannot prove a new binary is
 // present, fall back to the in-process reset instead of re-execing blindly.
 // This also makes the check safe in tests and on unusual filesystems.
@@ -27,14 +33,9 @@ func binaryReplaced() bool {
 	if err != nil {
 		return false
 	}
-	self, err := os.Readlink("/proc/self/exe")
-	if err != nil {
-		return false
-	}
-	if self == exe {
-		return false
-	}
-	selfHash, err := hashFile(self)
+	// Opening /proc/self/exe follows the kernel symlink to the running inode
+	// (deleted or not) and is the only reliable source for the old binary.
+	selfHash, err := hashFile("/proc/self/exe")
 	if err != nil {
 		return false
 	}
@@ -96,5 +97,8 @@ func newBinaryInfo() string {
 	if err != nil {
 		return fmt.Sprintf("binary: %s", exe)
 	}
-	return fmt.Sprintf("binary: running=%s, on disk=%s (replaced=%v)", self, exe, self != exe)
+	// Strip the kernel's " (deleted)" suffix before comparing: the paths are
+	// the same file in the no-replacement case even when the running binary
+	// was replaced by an atomic mv.
+	return fmt.Sprintf("binary: running=%s, on disk=%s (replaced=%v)", self, exe, binaryReplaced())
 }
