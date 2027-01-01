@@ -24,6 +24,7 @@ import (
 
 	"github.com/ollama/ollama/fs/gguf"
 	gguftest "github.com/ollama/ollama/internal/testutil/gguf"
+	"github.com/ollama/ollama/envconfig"
 	"github.com/ollama/ollama/ml"
 
 	"github.com/ollama/ollama/api"
@@ -2134,6 +2135,13 @@ func TestAppendBatchArgs(t *testing.T) {
 }
 
 func TestAppendFlashAttentionArgs(t *testing.T) {
+	// envconfig.Var() gives ~/.ollama/env priority over the process env, so
+	// without isolating HOME the machine-wide user env file leaks into the
+	// assertions. The env files are cached with sync.Once -> reset it too.
+	t.Setenv("HOME", t.TempDir())
+	envconfig.ResetCacheForTest()
+	t.Cleanup(envconfig.ResetCacheForTest)
+
 	supportedGPU := []ml.DeviceInfo{{DeviceID: ml.DeviceID{Library: "CUDA"}, DriverMajor: 13, ComputeMajor: 8, ComputeMinor: 9}}
 	oldGPU := []ml.DeviceInfo{
 		{DeviceID: ml.DeviceID{Library: "CUDA"}, DriverMajor: 12, ComputeMajor: 8, ComputeMinor: 9},
@@ -2187,11 +2195,14 @@ func TestAppendFlashAttentionArgs(t *testing.T) {
 			want: []string{"base", "--flash-attn", "on"},
 		},
 		{
-			name: "invalid enables flash attention",
+			// Fork policy (3e3b7ddb1): an unparsable value falls back to the
+			// default instead of silently enabling the feature, so the
+			// supported GPU lands on llama-server's auto mode.
+			name: "invalid falls back to default (never silently enables)",
 			env:  "random",
 			set:  true,
 			gpus: supportedGPU,
-			want: []string{"base", "--flash-attn", "on"},
+			want: []string{"base", "--flash-attn", "auto"},
 		},
 		{
 			name: "old cuda disables flash attention by default",
@@ -2229,6 +2240,8 @@ func TestAppendEngramLazyModeArgs(t *testing.T) {
 	if os.Getenv("HOME") == "" {
 		t.Fatal("HOME must be set")
 	}
+	envconfig.ResetCacheForTest()
+	t.Cleanup(envconfig.ResetCacheForTest)
 
 	tests := []struct {
 		name string
@@ -2323,6 +2336,8 @@ func TestAppendSwaFullArgs(t *testing.T) {
 	// HOME is redirected so the machine-wide ~/.ollama/env cannot shadow
 	// the values under test (same trick as TestAppendEngramLazyModeArgs).
 	t.Setenv("HOME", t.TempDir())
+	envconfig.ResetCacheForTest()
+	t.Cleanup(envconfig.ResetCacheForTest)
 
 	tests := []struct {
 		name string

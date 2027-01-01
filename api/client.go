@@ -307,11 +307,17 @@ type ChatResponseFunc func(ChatResponse) error
 //     but only while no chunk has been delivered yet — once fn started seeing
 //     output, a retry would duplicate it, so those errors surface as-is.
 func (c *Client) Chat(ctx context.Context, req *ChatRequest, fn ChatResponseFunc, onRoundStart ...func()) error {
+	// Upstream contract (kept through the fork's stall-retry rewrite): a
+	// streaming chat must end with a done chunk, otherwise the caller would
+	// silently treat a truncated reply as complete.
+	requireDone := req != nil && !req.DebugRenderOnly && (req.Stream == nil || *req.Stream)
+	done := false
 	streamFn := func(bts []byte) error {
 		var resp ChatResponse
 		if err := json.Unmarshal(bts, &resp); err != nil {
 			return err
 		}
+		done = done || resp.Done
 		return fn(resp)
 	}
 
@@ -365,8 +371,15 @@ func (c *Client) Chat(ctx context.Context, req *ChatRequest, fn ChatResponseFunc
 			}()
 		}
 
+		done = false
 		err := c.stream(attemptCtx, http.MethodPost, "/api/chat", req, wrappedFn)
 		if err == nil {
+			if requireDone && !done {
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return ctxErr
+				}
+				return fmt.Errorf("generation stream ended before receiving done: %w", io.ErrUnexpectedEOF)
+			}
 			return nil
 		}
 		lastErr = err

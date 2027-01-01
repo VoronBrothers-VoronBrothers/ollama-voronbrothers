@@ -584,7 +584,9 @@ func (r *failingReader) Read(p []byte) (int, error) {
 // --- Client.Chat stall watchdog + retry (incident 2026-12-10) ---
 
 func okChatResponse(content string) []byte {
-	bts, err := json.Marshal(ChatResponse{Message: Message{Role: "assistant", Content: content}})
+	// Done must be set: Client.Chat requires a terminating chunk (upstream
+	// streamGeneration contract), otherwise a truncated stream is an error.
+	bts, err := json.Marshal(ChatResponse{Message: Message{Role: "assistant", Content: content}, Done: true})
 	if err != nil {
 		panic(err)
 	}
@@ -603,6 +605,9 @@ func newChatTestClient(t *testing.T, handler http.HandlerFunc) (*Client, func())
 func TestChatRetriesServer500BeforeFirstChunk(t *testing.T) {
 	t.Setenv("OLLAMA_AGENT_STALL_TIMEOUT_SEC", "0")
 	t.Setenv("OLLAMA_AGENT_STALL_RETRIES", "2")
+	// Fork priority is ~/.ollama/env > process env, so the machine-wide env
+	// file (STALL_TIMEOUT_SEC=600 there) would shadow t.Setenv: isolate HOME.
+	t.Setenv("HOME", t.TempDir())
 	envconfig.ResetCacheForTest()
 	defer envconfig.ResetCacheForTest()
 
@@ -636,6 +641,9 @@ func TestChatRetriesServer500BeforeFirstChunk(t *testing.T) {
 func TestChatStallWatchdogCancelsAndRetries(t *testing.T) {
 	t.Setenv("OLLAMA_AGENT_STALL_TIMEOUT_SEC", "1")
 	t.Setenv("OLLAMA_AGENT_STALL_RETRIES", "1")
+	// Fork priority is ~/.ollama/env > process env, so the machine-wide env
+	// file (STALL_TIMEOUT_SEC=600 there) would shadow t.Setenv: isolate HOME.
+	t.Setenv("HOME", t.TempDir())
 	envconfig.ResetCacheForTest()
 	defer envconfig.ResetCacheForTest()
 
@@ -680,6 +688,9 @@ func TestChatStallWatchdogCancelsAndRetries(t *testing.T) {
 func TestChatDoesNotRetryAfterFirstChunk(t *testing.T) {
 	t.Setenv("OLLAMA_AGENT_STALL_TIMEOUT_SEC", "0")
 	t.Setenv("OLLAMA_AGENT_STALL_RETRIES", "3")
+	// Fork priority is ~/.ollama/env > process env, so the machine-wide env
+	// file (STALL_TIMEOUT_SEC=600 there) would shadow t.Setenv: isolate HOME.
+	t.Setenv("HOME", t.TempDir())
 	envconfig.ResetCacheForTest()
 	defer envconfig.ResetCacheForTest()
 
@@ -732,6 +743,9 @@ func TestIsRetryableStreamError(t *testing.T) {
 func TestChatOnRoundStartFiresPerAttempt(t *testing.T) {
 	t.Setenv("OLLAMA_AGENT_STALL_TIMEOUT_SEC", "0")
 	t.Setenv("OLLAMA_AGENT_STALL_RETRIES", "1")
+	// Fork priority is ~/.ollama/env > process env, so the machine-wide env
+	// file (STALL_TIMEOUT_SEC=600 there) would shadow t.Setenv: isolate HOME.
+	t.Setenv("HOME", t.TempDir())
 	envconfig.ResetCacheForTest()
 	defer envconfig.ResetCacheForTest()
 

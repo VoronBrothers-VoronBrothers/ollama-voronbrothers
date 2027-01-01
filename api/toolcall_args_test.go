@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"reflect"
 	"testing"
 )
@@ -15,7 +16,9 @@ func TestToolCallArgumentsFromJSON(t *testing.T) {
 		{
 			name:   "valid object",
 			in:     `{"city":"Paris","days":3}`,
-			want:   map[string]any{"city": "Paris", "days": float64(3)},
+			// Upstream #21174: tool-call arguments keep JSON number precision via
+			// json.Number instead of losing it through float64.
+			want:   map[string]any{"city": "Paris", "days": json.Number("3")},
 			wantOK: true,
 		},
 		{

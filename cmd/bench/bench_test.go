@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/ollama/ollama/api"
+	"github.com/ollama/ollama/envconfig"
 )
 
 func testIntPtr(v int) *int {
@@ -447,6 +448,14 @@ func TestBenchmarkChatWarmupPhases(t *testing.T) {
 func TestBenchmarkChatWarmupContinuesAfterFailure(t *testing.T) {
 	for _, transport := range []string{"native", "openai"} {
 		t.Run(transport, func(t *testing.T) {
+			// Fork Client.Chat retries 5xx before the first chunk
+			// (OLLAMA_AGENT_STALL_RETRIES, default 2): without disabling it the
+			// injected warmup failure is retried and the warmup never fails.
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("OLLAMA_AGENT_STALL_RETRIES", "0")
+			envconfig.ResetCacheForTest()
+			t.Cleanup(envconfig.ResetCacheForTest)
+
 			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/api/generate" {

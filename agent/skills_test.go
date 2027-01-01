@@ -55,7 +55,11 @@ func TestDiscoverAndLoadSkills(t *testing.T) {
 	if !strings.Contains(skill.Content(), `<skill name="release-notes">`) || !strings.Contains(skill.Content(), "Use short bullets.") {
 		t.Fatalf("skill content = %q", skill.Content())
 	}
-	if context := catalog.SystemContext(); !strings.Contains(context, "release-notes: Draft concise release notes.") || !strings.Contains(context, "normal approval rules") {
+	// Fork policy (2026-12-13): the catalog block only — the "Load a matching
+	// skill..." directive was deliberately dropped so the model is not forced
+	// to load a skill before every step.
+	if context := catalog.SystemContext(); !strings.Contains(context, "release-notes: Draft concise release notes.") ||
+		strings.Contains(context, "Load a matching skill") {
 		t.Fatalf("system context = %q", context)
 	}
 }
