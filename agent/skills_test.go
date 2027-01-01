@@ -37,6 +37,33 @@ func writeImportFixtureSkill(t *testing.T, dir string) {
 	}
 }
 
+func TestSkillFrontMatterAcceptsUnquotedColonInDescription(t *testing.T) {
+	// Regression (2027-01-01): plain scalar "description: ...: ..." is
+	// invalid YAML ("mapping values are not allowed in this context") but
+	// common in hand-written skills. The lenient fallback must load it.
+	input := "---\nname: gui-grounding-adaptive\ndescription: Adaptive GUI grounding: crop to window, find 0..1000 coords: then click.\n---\n# body\n"
+	metadata, body, err := skillFrontMatter(input)
+	if err != nil {
+		t.Fatalf("skillFrontMatter: %v", err)
+	}
+	if metadata.Name != "gui-grounding-adaptive" || metadata.Description != "Adaptive GUI grounding: crop to window, find 0..1000 coords: then click." {
+		t.Fatalf("metadata = %#v", metadata)
+	}
+	if body != "# body\n" {
+		t.Fatalf("body = %q", body)
+	}
+	// Real file: unquoted colon in description must load via catalog.
+	dir := t.TempDir()
+	writeCatalogSkill(t, dir, "colon-desc", "---\nname: colon-desc\ndescription: Do X: Y then Z.\nmetadata:\n  author: test\n---\nbody")
+	catalog, err := DiscoverSkills(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(catalog.List()) != 1 || catalog.List()[0].Description != "Do X: Y then Z." {
+		t.Fatalf("skills = %#v", catalog.List())
+	}
+}
+
 func TestDiscoverAndLoadSkills(t *testing.T) {
 	dir := t.TempDir()
 	writeCatalogSkill(t, dir, "release-notes", "---\nname: release-notes\ndescription: Draft concise release notes.\nmetadata:\n  author: Ollama\n  labels:\n    - release\n    - docs\n---\n# Release notes\n\nUse short bullets.")

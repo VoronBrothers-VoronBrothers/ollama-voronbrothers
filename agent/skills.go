@@ -811,8 +811,21 @@ func skillFrontMatter(input string) (skillFrontMatterMetadata, string, error) {
 	}
 	for i := 1; i < len(lines); i++ {
 		if lines[i] == "---" {
+			front := strings.Join(lines[1:i], "\n")
 			var metadata skillFrontMatterMetadata
-			if err := yaml.Unmarshal([]byte(strings.Join(lines[1:i], "\n")), &metadata); err != nil {
+			if err := yaml.Unmarshal([]byte(front), &metadata); err != nil {
+				// Lenient fallback (fork): a plain (unquoted) scalar containing
+				// ": " is not valid YAML — e.g. description: Do X: Y — but it is
+				// common in hand-written skills. Quote top-level scalar values
+				// once and retry, so such skills load instead of being dropped
+				// with "mapping values are not allowed in this context".
+				if retry, ok := quotePlainScalars(front); ok {
+					if err2 := yaml.Unmarshal([]byte(retry), &metadata); err2 == nil {
+						metadata.Name = strings.TrimSpace(metadata.Name)
+						metadata.Description = strings.TrimSpace(metadata.Description)
+						return metadata, strings.Join(lines[i+1:], "\n"), nil
+					}
+				}
 				return skillFrontMatterMetadata{}, "", fmt.Errorf("parse YAML front matter: %w", err)
 			}
 			metadata.Name = strings.TrimSpace(metadata.Name)
@@ -821,4 +834,45 @@ func skillFrontMatter(input string) (skillFrontMatterMetadata, string, error) {
 		}
 	}
 	return skillFrontMatterMetadata{}, "", errors.New("front matter is not closed")
+}
+
+// quotePlainScalars double-quotes the value of each top-level "key: value"
+// line whose value is a plain scalar containing ': ' (or a leading ':') and
+// is not already quoted. Indented (nested) lines, list items, and
+// 'key:' with no value are left untouched, so structured metadata
+// (maps/lists) still parses as YAML.
+func quotePlainScalars(front string) (string, bool) {
+	lines := strings.Split(front, "\n")
+	changed := false
+	for i, line := range lines {
+		if line == "" || strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
+			continue
+		}
+		idx := strings.Index(line, ":")
+		if idx < 0 {
+			continue
+		}
+		key := strings.TrimSpace(line[:idx])
+		if key == "" || strings.Contains(key, " ") {
+			continue
+		}
+		// Only rewrite lines of the form "key: <value>" (space after colon).
+		if idx+1 >= len(line) || line[idx+1] != ' ' {
+			continue
+		}
+		value := strings.TrimSpace(line[idx+1:])
+		if value == "" || strings.HasPrefix(value, "\"") || strings.HasPrefix(value, "'") ||
+			strings.HasPrefix(value, "[") || strings.HasPrefix(value, "{") || strings.HasPrefix(value, "|") || strings.HasPrefix(value, ">") {
+			continue
+		}
+		if !strings.Contains(value, ": ") && !strings.HasPrefix(value, ":") {
+			continue
+		}
+		lines[i] = fmt.Sprintf("%s: %q", key, value)
+		changed = true
+	}
+	if !changed {
+		return "", false
+	}
+	return strings.Join(lines, "\n"), true
 }
