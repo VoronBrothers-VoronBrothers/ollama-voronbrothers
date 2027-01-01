@@ -6,7 +6,7 @@
 
 Форк Ollama для многочасовой агентной работы в tmux: агент с полным доступом к системе (риски на пользователе; ограничение доступа — `Shift+Tab`).
 
-**Версия:** `0.40.26-voron-31122026` (upstream-база `v0.40.26`; `v0.41.0-rc1` — тег, не база). Мерджи upstream: 2026-12-17 — v0.40.23 (qwen tool-call parsers, openai/anthropic tool-name resolution); форк хранит soft-fail **всегда** для битых qwen tool-call — см. `VORON-RUNBOOK.md §2.5`.
+**Версия:** `0.41.0-voron-01012027` (upstream-база `v0.41.0-rc2` + 4 коммита, tip `f612236ef`). Мердж upstream: 2027-01-01 (53 коммита: gemma4 tool-call грамматика, `app/` нативные окна, agent follow-ups/worktrees, CUDA-ядра как machine code, `ollama run -x` рендерер). Предыдущие мерджи: 2026-12-17 — v0.40.23 (qwen tool-call parsers, openai/anthropic tool-name resolution); форк хранит soft-fail **всегда** для битых qwen tool-call — см. `VORON-RUNBOOK.md §2.5`.
 
 > **Сборка и установка.** Бинарники с ollama.com форк не включает. Сборка — **всегда всех трёх** (`ollama`, `lama`, `bee`) скриптом [`scripts/voron-build.sh`](scripts/voron-build.sh): сам определяет версию `<upstream>-voron-<DDMMYYYY>`, `-tags sqlite_fts5`, ldflags, бэкапы, атомарная подмена (`mv`, не `cp`). Версионирование и ручной вариант — в [VORON-RUNBOOK.md](VORON-RUNBOOK.md).
 >
