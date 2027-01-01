@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"net"
+	"os"
 	"runtime"
 	"slices"
 	"strings"
@@ -97,6 +98,13 @@ type Options struct {
 type Result struct {
 	ChatID   string
 	Messages []api.Message
+	// RestartBinary is set when a new_context reset found a rebuilt binary
+	// on disk (voron-build.sh replaced the file). The caller re-execs the
+	// new binary in the same PID/terminal instead of continuing in-process.
+	RestartBinary bool
+	// RestartModel and RestartPrompt carry the relaunch arguments.
+	RestartModel  string
+	RestartPrompt string
 }
 
 // Ping-Pong: независимый от heartbeat канал.
@@ -115,6 +123,11 @@ type chatModel struct {
 	liveMessages []api.Message
 	entries      []chatEntry
 	workingDir   string
+	// restartBinary is set by a new_context reset when a rebuilt binary was
+	// detected on disk; Run() re-execs it after p.Run() returns.
+	restartBinary bool
+	restartModel  string
+	restartPrompt string
 
 	input                 []rune
 	inputCursor           int
@@ -320,7 +333,16 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 	if fm.err != nil {
 		return nil, fm.err
 	}
-	return &Result{ChatID: fm.chatID, Messages: fm.messages}, nil
+	if fm.restartBinary {
+		// Hardcode: new_context always relaunches on a rebuilt binary. The
+		// TUI has already quit, so re-exec replaces this process with the
+		// new binary in the same PID/terminal. On failure, fall through
+		// with the flag so the caller can at least report it.
+		if err := reexecNewBinary(fm.restartModel, fm.restartPrompt); err != nil {
+			fmt.Fprintf(os.Stderr, "\033[1mwarning:\033[0m binary re-exec failed (%v); continuing in-process\n", err)
+		}
+	}
+	return &Result{ChatID: fm.chatID, Messages: fm.messages, RestartBinary: fm.restartBinary, RestartModel: fm.restartModel, RestartPrompt: fm.restartPrompt}, nil
 }
 
 func (m chatModel) Init() tea.Cmd {
@@ -531,6 +553,20 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// A tool-driven context reset: wipe the dialog and continue in the same
 		// session with the message the model prepared for itself.
 		if msg.err == nil && msg.result != nil && msg.result.ResetContext != "" {
+			// Hardcode: new_context always relaunches on a rebuilt binary. If
+			// voron-build.sh replaced the file while we were running, quit
+			// the TUI and re-exec the new binary (fresh env, skills, MCP
+			// tools and system prompt — all reloaded by the new process).
+			// Otherwise fall through to the in-process reset below.
+			if binaryReplaced() && m.opts.Model != "" {
+				m.restartBinary = true
+				m.restartModel = m.opts.Model
+				m.restartPrompt = msg.result.ResetContext
+				flushModel, flushCmd := m.flowTranscriptFlushCmd()
+				m = flushModel
+				m.status = "restarting on rebuilt binary…"
+				return m, tea.Sequence(flushCmd, tea.Quit)
+			}
 			resetModel, clearCmd := m.resetChat("new chat")
 			if reset, ok := resetModel.(chatModel); ok {
 				m = reset
