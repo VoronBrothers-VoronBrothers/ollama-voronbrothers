@@ -61,11 +61,20 @@ Require a non-empty description that says both what the skill does and when to u
 
 Use scripts/ for repeatable or fragile operations that benefit from deterministic execution. Use assets/ for files that belong in generated output. Do not add README files, changelogs, or setup notes that do not help the model perform the task.
 
+## Enable / disable with a 'disabled/' folder
+
+Every skill must have a 'disabled/' subfolder inside its skill directory, e.g. '~/.ollama/skills/<skill-name>/disabled/'. Discovery loads only a 'SKILL.md' directly in the skill root; a 'SKILL.md' inside 'disabled/' is NOT loaded and the skill is excluded from the prompt. This is the switch: move the file, do not edit frontmatter or rename the skill.
+
+- **Create a skill (enabled):** create '<skill-name>/SKILL.md' in the root and create the empty '<skill-name>/disabled/' folder alongside it.
+- **Disable a skill:** move the root file into the subfolder: 'mv <skill-name>/SKILL.md <skill-name>/disabled/SKILL.md'. The skill disappears from the prompt on the next session; its scripts/ and other files stay in place.
+- **Enable a skill again:** move it back: 'mv <skill-name>/disabled/SKILL.md <skill-name>/SKILL.md'. The skill is discovered again on the next session.
+- Never keep an active 'SKILL.md' in both the root and 'disabled/' at the same time, and never use the misspelled 'disable/' (no trailing 'd') — only 'disabled/'.
+
 ## Create safely
 
 1. Identify the repeated task, expected inputs, and useful output.
 2. Choose the smallest name and description that reliably trigger the skill.
-3. Create the folder and SKILL.md; add resources only when they remove real repeated work.
+3. Create the folder and root 'SKILL.md', plus an empty 'disabled/' subfolder; add resources only when they remove real repeated work.
 4. Re-read the completed file and verify its frontmatter, directory-name match, and relative resource paths.
 5. Tell the user where it was created and that a new agent session will discover it.
 
